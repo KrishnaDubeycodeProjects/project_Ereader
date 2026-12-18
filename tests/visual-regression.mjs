@@ -106,7 +106,13 @@ async function runSuiteInBrowser(browserSpec, pw, baseUrl) {
   let browser;
   try {
     const launchOpts = { headless: true, timeout: 45000 };
-    if (browserSpec.channel) {
+    if (browserSpec.executablePath) {
+      if (!fs.existsSync(browserSpec.executablePath)) {
+        return { name: browserSpec.name, skipped: true, reason: `Executable not found at ${browserSpec.executablePath}` };
+      }
+      launchOpts.executablePath = browserSpec.executablePath;
+      launchOpts.args = ['--disable-gpu', '--no-first-run'];
+    } else if (browserSpec.channel) {
       launchOpts.channel = browserSpec.channel;
       launchOpts.args = ['--disable-gpu', '--no-first-run'];
     }
@@ -118,7 +124,16 @@ async function runSuiteInBrowser(browserSpec, pw, baseUrl) {
   console.log(`[RUN ] ${browserSpec.name}: launching test suite...`);
   const results = { name: browserSpec.name, skipped: false, frames: {} };
   try {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 });
+    const viewport = browserSpec.viewport || { width: 1280, height: 900 };
+    const contextOpts = {
+      viewport,
+      deviceScaleFactor: 1,
+      hasTouch: Boolean(browserSpec.hasTouch),
+    };
+    if (browserSpec.isMobile && browserSpec.engine !== 'firefox') {
+      contextOpts.isMobile = true;
+    }
+    const context = await browser.newContext(contextOpts);
     const page = await context.newPage();
     page.setDefaultTimeout(45000);
 
@@ -276,6 +291,41 @@ async function runSuiteInBrowser(browserSpec, pw, baseUrl) {
     assert.ok(interactiveReport.selectedLength > 5, `${browserSpec.name}: Text selection returned "${interactiveReport.selectedPreview}"`);
     results.frames['custom_fixture'] = { width: 520, height: 680, rgba: interactiveReport.fixtureRgba };
 
+    // 5b. Verify responsive Programiz layout (zero overflow, desktop split or mobile tab switch)
+    const layoutMetrics = await page.evaluate(() => {
+      const workspace = document.getElementById('workspace');
+      const editor = document.getElementById('source-editor');
+      const canvas = document.getElementById('epub-canvas');
+      const edRect = editor ? editor.getBoundingClientRect() : null;
+      const cvRect = canvas ? canvas.getBoundingClientRect() : null;
+      return {
+        scrollW: document.documentElement.scrollWidth,
+        innerW: window.innerWidth,
+        mobileTab: workspace ? workspace.getAttribute('data-mobile-tab') : null,
+        edLeft: edRect ? edRect.left : 0,
+        cvLeft: cvRect ? cvRect.left : 0,
+      };
+    });
+    assert.ok(
+      layoutMetrics.scrollW <= layoutMetrics.innerW,
+      `${browserSpec.name}: Horizontal overflow detected (${layoutMetrics.scrollW} > ${layoutMetrics.innerW})`,
+    );
+    if (viewport.width <= 900) {
+      await page.click('#tab-code-btn');
+      const codeTab = await page.getAttribute('#workspace', 'data-mobile-tab');
+      assert.equal(codeTab, 'code', `${browserSpec.name}: Expected #tab-code-btn to activate code tab`);
+      await page.click('#apply-source-btn');
+      await page.waitForFunction(() => {
+        const ws = document.getElementById('workspace');
+        return ws && ws.getAttribute('data-mobile-tab') === 'output';
+      }, { timeout: 10000 });
+    } else {
+      assert.ok(
+        layoutMetrics.edLeft < layoutMetrics.cvLeft,
+        `${browserSpec.name}: Expected desktop left-editor (${layoutMetrics.edLeft}) before right-output (${layoutMetrics.cvLeft})`,
+      );
+    }
+
     // 6. Verify single-file portable HTML works directly via file:// (zero HTTP server)
     const portablePath = path.join(ROOT_DIR, 'dist', 'portable-epub-reader.html');
     if (fs.existsSync(portablePath)) {
@@ -305,12 +355,18 @@ async function main() {
   const pw = await loadPlaywright();
   const { server, baseUrl } = await startStaticServer(ROOT_DIR);
 
+  const operaPath = path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Opera', 'opera.exe');
   const browserMatrix = [
-    { name: 'Chromium', engine: 'chromium' },
-    { name: 'Chrome', engine: 'chromium', channel: 'chrome' },
-    { name: 'Edge', engine: 'chromium', channel: 'msedge' },
-    { name: 'Firefox', engine: 'firefox' },
-    { name: 'WebKit', engine: 'webkit' },
+    { name: 'Chromium', engine: 'chromium', viewport: { width: 1280, height: 900 } },
+    { name: 'Chrome', engine: 'chromium', channel: 'chrome', viewport: { width: 1280, height: 900 } },
+    { name: 'Edge', engine: 'chromium', channel: 'msedge', viewport: { width: 1280, height: 900 } },
+    { name: 'Opera', engine: 'chromium', executablePath: operaPath, viewport: { width: 1280, height: 900 } },
+    { name: 'Firefox', engine: 'firefox', viewport: { width: 1280, height: 900 } },
+    { name: 'WebKit', engine: 'webkit', viewport: { width: 1280, height: 900 } },
+    { name: 'Android Chrome', engine: 'chromium', channel: 'chrome', viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true },
+    { name: 'Mobile Safari (iOS)', engine: 'webkit', viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true },
+    { name: 'Mobile Firefox', engine: 'firefox', viewport: { width: 390, height: 844 }, hasTouch: true },
+    { name: 'Tablet iPad (WebKit)', engine: 'webkit', viewport: { width: 768, height: 1024 }, isMobile: true, hasTouch: true },
   ];
 
   try {
