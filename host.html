@@ -4,107 +4,191 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" href="data:," />
-  <title>Deterministic WASM E-Publication Reader</title>
+  <title>Deterministic WASM E-Publication Engine</title>
   <style>
     :root {
-      --bg: #0f172a;
-      --surface: #1e293b;
-      --border: #334155;
-      --text: #f1f5f9;
-      --muted: #94a3b8;
-      --accent: #3b82f6;
-      --accent-hover: #2563eb;
+      --bg: #e9e9ec;
+      --surface: #ffffff;
+      --surface-subtle: #f4f4f6;
+      --code-bg: #fafafa;
+      --border: #d4d4d8;
+      --border-subtle: #e4e4e7;
+      --text: #18181b;
+      --text-secondary: #52525b;
+      --muted: #71717a;
+      --primary: #18181b;
+      --primary-hover: #27272a;
+      --accent: #1d4ed8;
+      --radius: 6px;
     }
     * { box-sizing: border-box; }
-    body {
+    html, body {
       margin: 0;
-      font-family: system-ui, -apple-system, sans-serif;
+      padding: 0;
+      height: 100%;
+    }
+    body {
+      font-family: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       background: var(--bg);
       color: var(--text);
       display: flex;
       flex-direction: column;
-      min-height: 100vh;
+      min-height: 100dvh;
+      -webkit-font-smoothing: antialiased;
     }
+
+    /* Single-line minimalist studio toolbar */
     header.toolbar {
       display: flex;
-      flex-wrap: wrap;
       align-items: center;
-      gap: 10px;
-      padding: 10px 16px;
+      justify-content: space-between;
+      gap: 12px;
+      height: 52px;
+      padding: 0 16px;
       background: var(--surface);
       border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
     }
-    .brand {
-      font-weight: 700;
-      font-size: 14px;
-      letter-spacing: 0.3px;
-      margin-right: 8px;
-      color: #e2e8f0;
-    }
-    .group {
+    .toolbar-cluster {
       display: flex;
       align-items: center;
-      gap: 6px;
-      padding-right: 10px;
-      border-right: 1px solid var(--border);
+      gap: 8px;
+      min-width: 0;
     }
-    .group:last-child { border-right: none; }
-    button, select, input[type="text"] {
-      background: #0f172a;
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-weight: 600;
+      font-size: 13.5px;
+      letter-spacing: -0.01em;
       color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 6px 10px;
-      font-size: 13px;
+      margin-right: 6px;
+      white-space: nowrap;
+    }
+    .brand-tag {
+      font-size: 10.5px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      background: var(--surface-subtle);
+      border: 1px solid var(--border-subtle);
+      border-radius: 4px;
+      padding: 1px 6px;
+      letter-spacing: 0.02em;
+    }
+
+    .seg-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius);
+      padding: 2px;
+    }
+
+    button, select {
+      font-family: inherit;
+      font-size: 12.5px;
+      line-height: 1;
+      height: 28px;
+      padding: 0 10px;
+      border-radius: 4px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text);
+      white-space: nowrap;
+    }
+    select {
+      background: var(--surface);
+      border-color: var(--border);
+      border-radius: var(--radius);
+      height: 30px;
+      padding: 0 24px 0 10px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    button.outline {
+      background: var(--surface);
+      border-color: var(--border);
+      border-radius: var(--radius);
+      height: 30px;
+      font-weight: 500;
     }
     button {
       cursor: pointer;
       font-weight: 500;
+      transition: background-color 0.12s ease, border-color 0.12s ease, transform 0.06s ease;
     }
-    button:hover { border-color: #64748b; }
+    button:hover:not(:disabled) {
+      background: #e4e4e7;
+    }
+    button.outline:hover:not(:disabled) {
+      background: var(--surface-subtle);
+      border-color: #a1a1aa;
+    }
+    button:active:not(:disabled) {
+      transform: translateY(1px);
+    }
     button.primary {
-      background: var(--accent);
-      border-color: var(--accent);
-      color: #fff;
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #ffffff;
+      border-radius: var(--radius);
+      height: 28px;
+      padding: 0 12px;
+      font-weight: 500;
     }
-    button.primary:hover { background: var(--accent-hover); }
+    button.primary:hover:not(:disabled) {
+      background: var(--primary-hover);
+    }
     button.active {
-      background: #1d4ed8;
-      border-color: #60a5fa;
+      background: var(--surface);
+      color: var(--text);
+      border-color: var(--border);
+      box-shadow: 0 1px 2px rgba(24, 24, 27, 0.06);
     }
     button:disabled {
-      opacity: 0.45;
+      opacity: 0.4;
       cursor: not-allowed;
     }
     .pill {
       font-size: 12px;
-      color: var(--muted);
-      min-width: 72px;
+      color: var(--text-secondary);
+      padding: 0 8px;
       text-align: center;
       font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      user-select: none;
     }
+
+    /* Main three-column minimalist studio workspace */
     main.workspace {
       flex: 1;
       display: flex;
       min-height: 0;
+      overflow: hidden;
     }
+
     aside.sidebar {
-      width: 250px;
-      background: #131c31;
+      width: 205px;
+      background: var(--surface);
       border-right: 1px solid var(--border);
-      padding: 14px;
+      padding: 14px 12px;
       overflow-y: auto;
       display: flex;
       flex-direction: column;
-      gap: 12px;
+      gap: 10px;
+      flex-shrink: 0;
     }
     aside.sidebar.hidden { display: none; }
-    .sidebar h4 {
+    .panel-label {
       margin: 0;
-      font-size: 12px;
-      text-transform: uppercase;
-      letter-spacing: 0.8px;
+      font-size: 11px;
+      font-weight: 600;
       color: var(--muted);
+      letter-spacing: 0.02em;
+      padding-left: 4px;
     }
     .toc-items {
       list-style: none;
@@ -112,135 +196,187 @@
       padding: 0;
       display: flex;
       flex-direction: column;
-      gap: 4px;
+      gap: 2px;
     }
     .toc-item {
       display: flex;
       justify-content: space-between;
       align-items: baseline;
       gap: 8px;
-      padding: 6px 8px;
-      border-radius: 6px;
+      height: auto;
+      min-height: 28px;
+      padding: 5px 8px;
+      border-radius: 5px;
       cursor: pointer;
-      font-size: 13px;
-      color: #cbd5e1;
+      font-size: 12.5px;
+      line-height: 1.35;
+      color: var(--text);
       background: transparent;
       border: none;
       text-align: left;
       width: 100%;
+      white-space: normal;
     }
-    .toc-item:hover { background: #1e293b; color: #fff; }
-    .toc-item.lvl-2 { padding-left: 18px; font-size: 12.5px; color: #94a3b8; }
-    .toc-item.lvl-3 { padding-left: 28px; font-size: 12px; color: #64748b; }
-    .toc-pg { font-size: 11px; color: #64748b; flex-shrink: 0; }
+    .toc-item:hover { background: var(--surface-subtle); }
+    .toc-item.lvl-2 { padding-left: 16px; font-size: 12px; color: var(--text-secondary); }
+    .toc-item.lvl-3 { padding-left: 24px; font-size: 11.5px; color: var(--muted); }
+    .toc-pg { font-size: 11px; color: var(--muted); flex-shrink: 0; font-variant-numeric: tabular-nums; }
+
+    /* Center drafting stage */
     section.stage {
       flex: 1;
       display: flex;
       justify-content: center;
       align-items: flex-start;
-      padding: 24px;
+      padding: 16px 24px;
       overflow: auto;
-      gap: 24px;
+      background: var(--bg);
     }
     .canvas-frame {
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 10px;
     }
     canvas#epub-canvas {
-      border-radius: 6px;
-      box-shadow: 0 18px 45px rgba(0, 0, 0, 0.55);
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      box-shadow: 0 2px 6px rgba(24, 24, 27, 0.05), 0 12px 28px rgba(24, 24, 27, 0.08);
       background: #fcfaf5;
       width: 520px;
       height: 680px;
       user-select: none;
+      display: block;
     }
+
+    /* Live HTML / XHTML code editor visible cleanly beside the page */
     section.editor-drawer {
-      width: 420px;
+      width: 410px;
       background: var(--surface);
       border-left: 1px solid var(--border);
-      padding: 14px;
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      flex-shrink: 0;
     }
     section.editor-drawer.hidden { display: none; }
+    .editor-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .editor-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text);
+    }
     textarea#source-editor {
       flex: 1;
-      min-height: 520px;
+      width: 100%;
+      border: none;
+      outline: none;
       resize: none;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 12.5px;
-      line-height: 1.5;
-      padding: 12px;
-      border-radius: 6px;
-      border: 1px solid var(--border);
-      background: #0f172a;
-      color: #e2e8f0;
+      font-family: "Cascadia Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      line-height: 1.55;
+      padding: 14px;
+      background: var(--code-bg);
+      color: var(--text);
+      tab-size: 2;
     }
+
     footer.statusbar {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      padding: 6px 16px;
-      font-size: 12px;
+      height: 30px;
+      padding: 0 16px;
+      font-size: 11.5px;
       color: var(--muted);
       background: var(--surface);
       border-top: 1px solid var(--border);
       gap: 12px;
+      flex-shrink: 0;
     }
     .selection-bar {
       display: flex;
       align-items: center;
       gap: 8px;
-      max-width: 60%;
+      max-width: 50%;
       overflow: hidden;
       white-space: nowrap;
       text-overflow: ellipsis;
     }
     input[type="file"] { display: none; }
+
+    @media (max-width: 1080px) {
+      header.toolbar {
+        height: auto;
+        padding: 8px 12px;
+        flex-wrap: wrap;
+      }
+      main.workspace {
+        flex-direction: column;
+        overflow: auto;
+      }
+      aside.sidebar {
+        width: 100%;
+        max-height: 180px;
+        border-right: none;
+        border-bottom: 1px solid var(--border);
+      }
+      section.editor-drawer {
+        width: 100%;
+        min-height: 320px;
+        border-left: none;
+        border-top: 1px solid var(--border);
+      }
+    }
   </style>
 </head>
 <body>
   <header class="toolbar">
-    <span class="brand">WASM E-Pub Engine</span>
-
-    <div class="group">
-      <select id="chapter-select" title="Load sample chapter">
-        <option value="./samples/chapter1.xhtml">Ch 1: Deterministic Typography</option>
-        <option value="./samples/chapter2.xhtml">Ch 2: Grids &amp; Tables</option>
+    <div class="toolbar-cluster">
+      <span class="brand">
+        E-Publication Engine
+        <span class="brand-tag">WASM</span>
+      </span>
+      <select id="chapter-select" aria-label="Select chapter">
+        <option value="./samples/chapter1.xhtml">Chapter 1</option>
+        <option value="./samples/chapter2.xhtml">Chapter 2</option>
       </select>
-      <input id="url-input" type="text" placeholder="./samples/chapter1.xhtml" style="width: 180px;" />
-      <button id="load-url-btn">Load URL</button>
       <label for="file-input" style="cursor:pointer;">
-        <button type="button" id="file-btn">Open File</button>
+        <button type="button" id="file-btn" class="outline">Open File</button>
       </label>
       <input id="file-input" type="file" accept=".html,.xhtml,.htm,.xml" />
     </div>
 
-    <div class="group">
-      <button id="prev-btn" title="Previous page (Left Arrow)">&larr; Prev</button>
-      <span id="page-indicator" class="pill">Page 1 / 1</span>
-      <button id="next-btn" title="Next page (Right Arrow)">Next &rarr;</button>
-      <button id="mode-btn" class="active" title="Toggle Paginated vs Continuous Scroll">Paginated</button>
+    <div class="toolbar-cluster">
+      <div class="seg-group" aria-label="Page navigation">
+        <button id="prev-btn" title="Previous page (Left Arrow)">&larr; Prev</button>
+        <span id="page-indicator" class="pill" style="min-width: 74px;">Page 1 / 1</span>
+        <button id="next-btn" title="Next page (Right Arrow)">Next &rarr;</button>
+        <button id="mode-btn" class="active" title="Toggle Paginated vs Scroll">Paginated</button>
+      </div>
+
+      <div class="seg-group" aria-label="Optical zoom">
+        <button id="zoom-out-btn" title="Zoom Out">&minus;</button>
+        <span id="zoom-indicator" class="pill" style="min-width: 48px;">100%</span>
+        <button id="zoom-in-btn" title="Zoom In">+</button>
+      </div>
     </div>
 
-    <div class="group">
-      <button id="zoom-out-btn" title="Zoom Out">-</button>
-      <span id="zoom-indicator" class="pill" style="min-width: 48px;">100%</span>
-      <button id="zoom-in-btn" title="Zoom In">+</button>
-    </div>
-
-    <div class="group">
-      <button id="toc-toggle-btn" class="active">TOC</button>
-      <button id="source-toggle-btn">Source</button>
+    <div class="toolbar-cluster">
+      <div class="seg-group" aria-label="Panels">
+        <button id="toc-toggle-btn" class="active">Contents</button>
+        <button id="source-toggle-btn" class="active">HTML Editor</button>
+      </div>
     </div>
   </header>
 
   <main class="workspace">
     <aside id="toc-sidebar" class="sidebar">
-      <h4>Table of Contents</h4>
+      <div class="panel-label">Contents</div>
       <div id="toc-list" class="toc-items"></div>
     </aside>
 
@@ -250,20 +386,20 @@
       </div>
     </section>
 
-    <section id="source-drawer" class="editor-drawer hidden">
-      <div style="display:flex;justify-content:space-between;align-items:center;">
-        <strong style="font-size:13px;">HTML / XHTML Source</strong>
-        <button id="apply-source-btn" class="primary">Render Source</button>
+    <section id="source-drawer" class="editor-drawer">
+      <div class="editor-head">
+        <span class="editor-title">HTML / XHTML Editor</span>
+        <button id="apply-source-btn" class="primary">Render</button>
       </div>
-      <textarea id="source-editor" spellcheck="false"></textarea>
+      <textarea id="source-editor" spellcheck="false" aria-label="HTML or XHTML source code"></textarea>
     </section>
   </main>
 
   <footer class="statusbar">
-    <span id="status-info">Initializing WASM engine...</span>
+    <span id="status-info">Initializing WebAssembly engine...</span>
     <div class="selection-bar">
       <span id="selection-preview"></span>
-      <button id="copy-selection-btn" style="display:none;padding:2px 8px;font-size:11px;">Copy Selection</button>
+      <button id="copy-selection-btn" class="outline" style="display:none;height:22px;padding:0 8px;font-size:11px;">Copy</button>
     </div>
   </footer>
 
@@ -272,7 +408,6 @@
 
     const canvas = document.getElementById('epub-canvas');
     const chapterSelect = document.getElementById('chapter-select');
-    const urlInput = document.getElementById('url-input');
     const fileInput = document.getElementById('file-input');
     const prevBtn = document.getElementById('prev-btn');
     const nextBtn = document.getElementById('next-btn');
@@ -314,10 +449,9 @@
       canvas.style.height = `${Math.round(BASE_HEIGHT * m.zoom)}px`;
 
       statusInfo.textContent =
-        `${m.title || 'Untitled'} • Buffer ${m.renderWidth}×${m.renderHeight} px • ` +
+        `${m.title || 'Untitled'} • ${m.renderWidth}×${m.renderHeight} px • ` +
         `Doc height ${Math.round(m.documentHeight)} px • Blitz + Vello CPU`;
 
-      // Update TOC
       tocList.innerHTML = '';
       for (const entry of state.toc || []) {
         const btn = document.createElement('button');
@@ -329,10 +463,9 @@
         tocList.appendChild(btn);
       }
 
-      // Selection preview
       const sel = (state.selectedText || '').trim();
       if (sel) {
-        selectionPreview.textContent = `Selected: "${sel.slice(0, 60)}${sel.length > 60 ? '…' : ''}"`;
+        selectionPreview.textContent = `"${sel.slice(0, 56)}${sel.length > 56 ? '…' : ''}"`;
         copySelectionBtn.style.display = 'inline-block';
       } else {
         selectionPreview.textContent = '';
@@ -345,7 +478,6 @@
     }
 
     async function loadChapterUrl(url) {
-      urlInput.value = url;
       const resp = await fetch(new URL(url, window.location.href).href);
       const text = await resp.text();
       sourceEditor.value = text;
@@ -362,16 +494,13 @@
         paginated: true,
         onChange: syncUI,
         onExternalLink: (href) => {
-          statusInfo.textContent = `External link clicked: ${href}`;
+          statusInfo.textContent = `External link: ${href}`;
         },
       });
 
       await loadChapterUrl('./samples/chapter1.xhtml');
 
       chapterSelect.addEventListener('change', () => loadChapterUrl(chapterSelect.value));
-      document.getElementById('load-url-btn').addEventListener('click', () => {
-        if (urlInput.value.trim()) loadChapterUrl(urlInput.value.trim());
-      });
 
       document.getElementById('file-btn').addEventListener('click', () => fileInput.click());
       fileInput.addEventListener('change', async () => {
@@ -419,7 +548,7 @@
       });
 
       window.addEventListener('keydown', (e) => {
-        if (document.activeElement === sourceEditor || document.activeElement === urlInput) return;
+        if (document.activeElement === sourceEditor) return;
         if (e.key === 'ArrowRight' || e.key === 'PageDown') {
           e.preventDefault();
           reader.nextPage();

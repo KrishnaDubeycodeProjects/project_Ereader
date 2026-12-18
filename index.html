@@ -2,23 +2,37 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" href="data:," />
-  <title>Deterministic Rust E-Publication Engine</title>
+  <title>Deterministic E-Publication Sandbox</title>
   <style>
+    :root {
+      --bg: #e9e9ec;
+      --surface: #ffffff;
+      --surface-subtle: #f4f4f6;
+      --code-bg: #fafafa;
+      --border: #d4d4d8;
+      --text: #18181b;
+      --muted: #71717a;
+      --primary: #18181b;
+    }
+    * { box-sizing: border-box; }
     body {
-      font-family: system-ui, sans-serif;
+      font-family: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       display: flex;
-      gap: 24px;
-      padding: 24px;
-      background: #0f172a;
-      color: #f8fafc;
+      gap: 20px;
+      padding: 20px 24px;
+      background: var(--bg);
+      color: var(--text);
       margin: 0;
+      min-height: 100dvh;
     }
     .panel {
       flex: 1;
       display: flex;
       flex-direction: column;
       gap: 12px;
+      min-width: 0;
     }
     .toolbar {
       display: flex;
@@ -26,51 +40,71 @@
       gap: 8px;
       flex-wrap: wrap;
     }
+    h3 {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
     textarea {
-      height: 540px;
-      font-family: monospace;
-      font-size: 13.5px;
-      padding: 12px;
-      border-radius: 8px;
-      border: 1px solid #334155;
-      background: #1e293b;
-      color: #e2e8f0;
-      line-height: 1.5;
+      flex: 1;
+      min-height: 580px;
+      font-family: "Cascadia Mono", "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+      font-size: 12.5px;
+      padding: 14px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--code-bg);
+      color: var(--text);
+      line-height: 1.55;
+      resize: none;
+      outline: none;
     }
     canvas {
-      border-radius: 8px;
-      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.4);
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      box-shadow: 0 2px 6px rgba(24, 24, 27, 0.05), 0 12px 28px rgba(24, 24, 27, 0.08);
       width: 520px;
       height: 680px;
       background: #fcfaf5;
     }
     button {
-      padding: 8px 14px;
-      font-weight: 600;
+      height: 30px;
+      padding: 0 12px;
+      font-size: 12.5px;
+      font-weight: 500;
       cursor: pointer;
-      background: #2563eb;
-      color: white;
-      border: none;
-      border-radius: 8px;
+      background: var(--primary);
+      color: #ffffff;
+      border: 1px solid var(--primary);
+      border-radius: 6px;
     }
     button.secondary {
-      background: #1e293b;
-      border: 1px solid #334155;
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
     }
-    button:hover { background: #1d4ed8; }
-    button.secondary:hover { background: #334155; }
+    button:hover { opacity: 0.92; }
+    button.secondary:hover { background: var(--surface-subtle); }
     a.reader-link {
-      color: #93c5fd;
-      font-size: 13px;
+      color: var(--text);
+      font-size: 12.5px;
+      font-weight: 500;
       margin-left: auto;
+      text-decoration: none;
+      border-bottom: 1px solid var(--border);
+    }
+    a.reader-link:hover { border-color: var(--text); }
+    @media (max-width: 980px) {
+      body { flex-direction: column; }
     }
   </style>
 </head>
 <body>
   <div class="panel">
     <div class="toolbar">
-      <h3 style="margin:0;">XHTML / HTML E-Publication Source</h3>
-      <a class="reader-link" href="./host.html">Open Full E-Reader Shell (host.html) &rarr;</a>
+      <h3>XHTML / HTML E-Publication Source</h3>
+      <a class="reader-link" href="./host.html">Open Reader Shell &rarr;</a>
     </div>
     <textarea id="xhtml-input">
 <!DOCTYPE html>
@@ -101,16 +135,16 @@
     <div class="toolbar">
       <button id="render-btn">Render E-Publication</button>
       <button id="prev-btn" class="secondary">&larr; Prev Page</button>
-      <span id="page-label" style="font-size:13px;color:#cbd5e1;">Page 1 / 1</span>
+      <span id="page-label" style="font-size:12px;color:#52525b;">Page 1 / 1</span>
       <button id="next-btn" class="secondary">Next Page &rarr;</button>
-      <button id="zoom-out-btn" class="secondary">-</button>
-      <span id="zoom-label" style="font-size:13px;color:#cbd5e1;">100%</span>
+      <button id="zoom-out-btn" class="secondary">&minus;</button>
+      <span id="zoom-label" style="font-size:12px;color:#52525b;">100%</span>
       <button id="zoom-in-btn" class="secondary">+</button>
     </div>
   </div>
 
-  <div class="panel">
-    <h3 style="margin:0;">WASM Pixel Buffer Output (520 × 680)</h3>
+  <div class="panel" style="align-items:center;">
+    <h3 style="align-self:flex-start;">WASM Pixel Buffer Output (520 &times; 680)</h3>
     <canvas id="epub-canvas" width="520" height="680"></canvas>
   </div>
 
