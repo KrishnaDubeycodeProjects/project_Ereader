@@ -5,3 +5,5 @@ check.wasm
 *.log
 .DS_Store
 Thumbs.db
+
+.vercel
