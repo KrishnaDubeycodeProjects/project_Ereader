@@ -171,7 +171,7 @@
     }
 
     aside.sidebar {
-      width: 205px;
+      width: clamp(175px, 15.5vw, 215px);
       background: var(--surface);
       border-right: 1px solid var(--border);
       padding: 14px 12px;
@@ -233,6 +233,8 @@
       background: var(--bg);
     }
     .canvas-frame {
+      width: 100%;
+      max-width: 100%;
       display: flex;
       flex-direction: column;
       align-items: center;
@@ -243,14 +245,17 @@
       box-shadow: 0 2px 6px rgba(24, 24, 27, 0.05), 0 12px 28px rgba(24, 24, 27, 0.08);
       background: #fcfaf5;
       width: 520px;
-      height: 680px;
+      max-width: 100%;
+      height: auto !important;
+      aspect-ratio: 520 / 680;
       user-select: none;
+      touch-action: pan-y;
       display: block;
     }
 
     /* Live HTML / XHTML code editor visible cleanly beside the page */
     section.editor-drawer {
-      width: 410px;
+      width: clamp(320px, 31vw, 430px);
       background: var(--surface);
       border-left: 1px solid var(--border);
       display: flex;
@@ -309,27 +314,78 @@
     }
     input[type="file"] { display: none; }
 
-    @media (max-width: 1080px) {
+    @media (max-width: 1024px) {
       header.toolbar {
         height: auto;
         padding: 8px 12px;
         flex-wrap: wrap;
+        gap: 8px;
+      }
+      .toolbar-cluster {
+        flex-wrap: wrap;
+        max-width: 100%;
       }
       main.workspace {
         flex-direction: column;
-        overflow: auto;
+        overflow: visible;
+      }
+      section.stage {
+        order: 1;
+        width: 100%;
+        padding: 14px 12px;
+        overflow: visible;
       }
       aside.sidebar {
+        order: 2;
         width: 100%;
-        max-height: 180px;
+        max-height: 220px;
         border-right: none;
+        border-top: 1px solid var(--border);
         border-bottom: 1px solid var(--border);
       }
       section.editor-drawer {
+        order: 3;
         width: 100%;
         min-height: 320px;
         border-left: none;
         border-top: 1px solid var(--border);
+      }
+      textarea#source-editor {
+        min-height: 280px;
+      }
+    }
+
+    @media (max-width: 640px) {
+      header.toolbar {
+        padding: 8px 10px;
+        gap: 6px;
+      }
+      .toolbar-cluster {
+        width: 100%;
+        justify-content: space-between;
+        gap: 6px;
+      }
+      .seg-group {
+        max-width: 100%;
+        overflow-x: auto;
+      }
+      button, select {
+        font-size: 12px;
+        padding: 0 8px;
+      }
+      .pill {
+        font-size: 11.5px;
+        padding: 0 5px;
+      }
+      footer.statusbar {
+        height: auto;
+        min-height: 30px;
+        padding: 6px 12px;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      .selection-bar {
+        max-width: 100%;
       }
     }
   </style>
