@@ -1,0 +1,18 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "installCommand": "echo Skipping devDependencies install for prebuilt WASM",
+  "buildCommand": "node scripts/pack-portable.mjs",
+  "outputDirectory": ".",
+  "rewrites": [
+    { "source": "/", "destination": "/host.html" }
+  ],
+  "headers": [
+    {
+      "source": "/pkg/(.*)\\.wasm",
+      "headers": [
+        { "key": "Content-Type", "value": "application/wasm" },
+        { "key": "Cache-Control", "value": "public, max-age=3600" }
+      ]
+    }
+  ]
+}
