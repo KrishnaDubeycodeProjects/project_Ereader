@@ -162,7 +162,7 @@
       user-select: none;
     }
 
-    /* Main three-column minimalist studio workspace */
+    /* Programiz-inspired split: Code on Left, Output Canvas on Right, optional Contents drawer */
     main.workspace {
       flex: 1;
       display: flex;
@@ -170,10 +170,33 @@
       overflow: hidden;
     }
 
-    aside.sidebar {
-      width: clamp(175px, 15.5vw, 215px);
+    section.editor-drawer {
+      order: 1;
+      width: clamp(360px, 44vw, 580px);
       background: var(--surface);
       border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      flex-shrink: 0;
+    }
+    section.editor-drawer.hidden { display: none; }
+
+    section.stage {
+      order: 2;
+      flex: 1;
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+      padding: 16px 24px;
+      overflow: auto;
+      background: var(--bg);
+    }
+
+    aside.sidebar {
+      order: 3;
+      width: clamp(185px, 16vw, 225px);
+      background: var(--surface);
+      border-left: 1px solid var(--border);
       padding: 14px 12px;
       overflow-y: auto;
       display: flex;
@@ -182,6 +205,34 @@
       flex-shrink: 0;
     }
     aside.sidebar.hidden { display: none; }
+
+    /* Programiz mobile tab bar (hidden on desktop) */
+    .mobile-tabs {
+      display: none;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 0 8px;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .mobile-tab {
+      flex: 1;
+      height: 36px;
+      border: none;
+      border-bottom: 2px solid transparent;
+      border-radius: 0;
+      background: transparent;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      cursor: pointer;
+    }
+    .mobile-tab.active {
+      color: var(--text);
+      font-weight: 600;
+      border-bottom-color: var(--primary);
+      background: transparent;
+    }
     .panel-label {
       margin: 0;
       font-size: 11px;
@@ -222,16 +273,6 @@
     .toc-item.lvl-3 { padding-left: 24px; font-size: 11.5px; color: var(--muted); }
     .toc-pg { font-size: 11px; color: var(--muted); flex-shrink: 0; font-variant-numeric: tabular-nums; }
 
-    /* Center drafting stage */
-    section.stage {
-      flex: 1;
-      display: flex;
-      justify-content: center;
-      align-items: flex-start;
-      padding: 16px 24px;
-      overflow: auto;
-      background: var(--bg);
-    }
     .canvas-frame {
       width: 100%;
       max-width: 100%;
@@ -249,20 +290,10 @@
       height: auto !important;
       aspect-ratio: 520 / 680;
       user-select: none;
-      touch-action: pan-y;
+      touch-action: pan-y manipulation;
       display: block;
     }
 
-    /* Live HTML / XHTML code editor visible cleanly beside the page */
-    section.editor-drawer {
-      width: clamp(320px, 31vw, 430px);
-      background: var(--surface);
-      border-left: 1px solid var(--border);
-      display: flex;
-      flex-direction: column;
-      flex-shrink: 0;
-    }
-    section.editor-drawer.hidden { display: none; }
     .editor-head {
       display: flex;
       justify-content: space-between;
@@ -314,75 +345,95 @@
     }
     input[type="file"] { display: none; }
 
-    @media (max-width: 1024px) {
+    @media (max-width: 900px) {
+      body {
+        overflow-x: hidden;
+      }
       header.toolbar {
         height: auto;
-        padding: 8px 12px;
+        padding: 7px 10px;
         flex-wrap: wrap;
-        gap: 8px;
+        gap: 6px;
       }
       .toolbar-cluster {
         flex-wrap: wrap;
         max-width: 100%;
-      }
-      main.workspace {
-        flex-direction: column;
-        overflow: visible;
-      }
-      section.stage {
-        order: 1;
-        width: 100%;
-        padding: 14px 12px;
-        overflow: visible;
-      }
-      aside.sidebar {
-        order: 2;
-        width: 100%;
-        max-height: 220px;
-        border-right: none;
-        border-top: 1px solid var(--border);
-        border-bottom: 1px solid var(--border);
-      }
-      section.editor-drawer {
-        order: 3;
-        width: 100%;
-        min-height: 320px;
-        border-left: none;
-        border-top: 1px solid var(--border);
-      }
-      textarea#source-editor {
-        min-height: 280px;
-      }
-    }
-
-    @media (max-width: 640px) {
-      header.toolbar {
-        padding: 8px 10px;
-        gap: 6px;
-      }
-      .toolbar-cluster {
         width: 100%;
         justify-content: space-between;
         gap: 6px;
       }
+      .desktop-only {
+        display: none !important;
+      }
+      .mobile-tabs {
+        display: flex;
+      }
+      main.workspace {
+        flex: 1;
+        flex-direction: column;
+        overflow: hidden;
+      }
+      main.workspace > aside.sidebar,
+      main.workspace > section.stage,
+      main.workspace > section.editor-drawer {
+        display: none;
+        width: 100%;
+        flex: 1;
+        min-height: 0;
+        border: none;
+        overflow-y: auto;
+      }
+      main.workspace[data-mobile-tab="output"] > section.stage {
+        display: flex;
+        padding: 12px 10px;
+      }
+      main.workspace[data-mobile-tab="code"] > section.editor-drawer,
+      main.workspace[data-mobile-tab="code"] > section.editor-drawer.hidden {
+        display: flex;
+      }
+      main.workspace[data-mobile-tab="toc"] > aside.sidebar,
+      main.workspace[data-mobile-tab="toc"] > aside.sidebar.hidden {
+        display: flex;
+      }
+      textarea#source-editor {
+        min-height: 260px;
+        font-size: 13.5px;
+      }
+    }
+
+    @media (max-width: 640px) {
+      .brand {
+        font-size: 13px;
+        margin-right: auto;
+      }
+      .brand-tag {
+        display: none;
+      }
       .seg-group {
         max-width: 100%;
-        overflow-x: auto;
+        gap: 1px;
+        padding: 1px;
       }
       button, select {
-        font-size: 12px;
-        padding: 0 8px;
+        font-size: 11.5px;
+        height: 28px;
+        padding: 0 7px;
+      }
+      button.outline, select {
+        height: 28px;
       }
       .pill {
-        font-size: 11.5px;
-        padding: 0 5px;
+        font-size: 11px;
+        padding: 0 4px;
+        min-width: auto !important;
       }
       footer.statusbar {
         height: auto;
-        min-height: 30px;
-        padding: 6px 12px;
+        min-height: 28px;
+        padding: 6px 10px;
         flex-wrap: wrap;
-        gap: 6px;
+        gap: 4px;
+        font-size: 11px;
       }
       .selection-bar {
         max-width: 100%;
@@ -422,25 +473,25 @@
       </div>
     </div>
 
-    <div class="toolbar-cluster">
+    <div class="toolbar-cluster desktop-only">
       <div class="seg-group" aria-label="Panels">
-        <button id="toc-toggle-btn" class="active">Contents</button>
+        <button id="toc-toggle-btn">Contents</button>
         <button id="source-toggle-btn" class="active">HTML Editor</button>
       </div>
     </div>
   </header>
 
-  <main class="workspace">
-    <aside id="toc-sidebar" class="sidebar">
+  <nav class="mobile-tabs" aria-label="Mobile workspace tabs">
+    <button type="button" id="tab-code-btn" class="mobile-tab">HTML Code</button>
+    <button type="button" id="tab-output-btn" class="mobile-tab active">Output</button>
+    <button type="button" id="tab-toc-btn" class="mobile-tab">Contents</button>
+  </nav>
+
+  <main id="workspace" class="workspace" data-mobile-tab="output">
+    <aside id="toc-sidebar" class="sidebar hidden">
       <div class="panel-label">Contents</div>
       <div id="toc-list" class="toc-items"></div>
     </aside>
-
-    <section class="stage">
-      <div class="canvas-frame">
-        <canvas id="epub-canvas" width="520" height="680"></canvas>
-      </div>
-    </section>
 
     <section id="source-drawer" class="editor-drawer">
       <div class="editor-head">
@@ -448,6 +499,12 @@
         <button id="apply-source-btn" class="primary">Render</button>
       </div>
       <textarea id="source-editor" spellcheck="false" aria-label="HTML or XHTML source code"></textarea>
+    </section>
+
+    <section class="stage">
+      <div class="canvas-frame">
+        <canvas id="epub-canvas" width="520" height="680"></canvas>
+      </div>
     </section>
   </main>
 
@@ -1653,8 +1710,19 @@ async function createEpubReader(options) {
     const sourceEditor = document.getElementById('source-editor');
     const applySourceBtn = document.getElementById('apply-source-btn');
     const statusInfo = document.getElementById('status-info');
+    const workspaceEl = document.getElementById('workspace');
+    const tabCodeBtn = document.getElementById('tab-code-btn');
+    const tabOutputBtn = document.getElementById('tab-output-btn');
+    const tabTocBtn = document.getElementById('tab-toc-btn');
     const selectionPreview = document.getElementById('selection-preview');
     const copySelectionBtn = document.getElementById('copy-selection-btn');
+
+    function setMobileTab(tab) {
+      workspaceEl.setAttribute('data-mobile-tab', tab);
+      tabCodeBtn.classList.toggle('active', tab === 'code');
+      tabOutputBtn.classList.toggle('active', tab === 'output');
+      tabTocBtn.classList.toggle('active', tab === 'toc');
+    }
 
     let reader = null;
     const BASE_WIDTH = 520;
@@ -1688,6 +1756,7 @@ async function createEpubReader(options) {
         btn.innerHTML = `<span>${escapeHtml(entry.text)}</span><span class="toc-pg">p.${entry.pageIndex + 1}</span>`;
         btn.addEventListener('click', () => {
           reader.goToPage(entry.pageIndex);
+          if (window.innerWidth <= 900) setMobileTab('output');
         });
         tocList.appendChild(btn);
       }
@@ -1706,14 +1775,39 @@ async function createEpubReader(options) {
       return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     }
 
-    async function loadChapterUrl(url) {
+    const STARTER_HTML = `<!DOCTYPE html>
+<html>
+<head>
+  <title>My E-Publication</title>
+  <style>
+    body { padding: 32px; font-family: serif; }
+    h1 { color: #18181b; }
+    blockquote { border-left: 3px solid #1d4ed8; padding-left: 12px; color: #52525b; }
+  </style>
+</head>
+<body>
+  <h1>Hello E-Publication</h1>
+  <p>Edit this HTML and click <strong>Render</strong> to preview inside WebAssembly.</p>
+  <blockquote>Identical layout and typography across every browser.</blockquote>
+</body>
+</html>`;
+
+    async function loadChapterUrl(url, syncEditor = true) {
       const resp = await fetch(url);
       const text = await resp.text();
-      sourceEditor.value = text;
+      if (syncEditor) {
+        sourceEditor.value = text;
+      }
       await reader.loadUrl(url);
     }
 
     async function main() {
+      sourceEditor.value = STARTER_HTML;
+
+      tabCodeBtn.addEventListener('click', () => setMobileTab('code'));
+      tabOutputBtn.addEventListener('click', () => setMobileTab('output'));
+      tabTocBtn.addEventListener('click', () => setMobileTab('toc'));
+
       reader = await createEpubReader({
         canvas,
         width: BASE_WIDTH,
@@ -1727,9 +1821,12 @@ async function createEpubReader(options) {
         },
       });
 
-      await loadChapterUrl('./samples/chapter1.xhtml');
+      await loadChapterUrl('./samples/chapter1.xhtml', false);
 
-      chapterSelect.addEventListener('change', () => loadChapterUrl(chapterSelect.value));
+      chapterSelect.addEventListener('change', async () => {
+        await loadChapterUrl(chapterSelect.value);
+        if (window.innerWidth <= 900) setMobileTab('output');
+      });
 
       document.getElementById('file-btn').addEventListener('click', () => fileInput.click());
       fileInput.addEventListener('change', async () => {
@@ -1766,6 +1863,7 @@ async function createEpubReader(options) {
         const src = sourceEditor.value;
         const isXhtml = src.trimStart().startsWith('<?xml');
         await reader.loadSource(src, { isXhtml, fetchPending: true });
+        if (window.innerWidth <= 900) setMobileTab('output');
       });
 
       copySelectionBtn.addEventListener('click', async () => {
