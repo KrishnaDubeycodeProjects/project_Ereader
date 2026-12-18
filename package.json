@@ -1,0 +1,15 @@
+{
+  "name": "epub-wasm-engine",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "wasm-pack build --target web --release",
+    "pack": "node scripts/pack-portable.mjs",
+    "serve": "node scripts/serve.mjs",
+    "test": "node tests/visual-regression.mjs"
+  },
+  "devDependencies": {
+    "playwright": "^1.66.0"
+  }
+}

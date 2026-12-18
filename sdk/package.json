@@ -1,0 +1,22 @@
+{
+  "name": "@epub-wasm/deterministic-renderer",
+  "version": "0.1.0",
+  "description": "Deterministic Rust/WASM e-publication rendering SDK powered by Blitz and Vello CPU",
+  "type": "module",
+  "main": "./epub-renderer.js",
+  "types": "./epub-renderer.d.ts",
+  "exports": {
+    ".": {
+      "import": "./epub-renderer.js",
+      "types": "./epub-renderer.d.ts"
+    }
+  },
+  "files": [
+    "epub-renderer.js",
+    "epub-renderer.d.ts",
+    "../pkg/pro.js",
+    "../pkg/pro.d.ts",
+    "../pkg/pro_bg.wasm",
+    "../pkg/pro_bg.wasm.d.ts"
+  ]
+}

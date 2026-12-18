@@ -1,0 +1,439 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" href="data:," />
+  <title>Deterministic WASM E-Publication Reader</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --surface: #1e293b;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      display: flex;
+      flex-direction: column;
+      min-height: 100vh;
+    }
+    header.toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 16px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+    }
+    .brand {
+      font-weight: 700;
+      font-size: 14px;
+      letter-spacing: 0.3px;
+      margin-right: 8px;
+      color: #e2e8f0;
+    }
+    .group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding-right: 10px;
+      border-right: 1px solid var(--border);
+    }
+    .group:last-child { border-right: none; }
+    button, select, input[type="text"] {
+      background: #0f172a;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 13px;
+    }
+    button {
+      cursor: pointer;
+      font-weight: 500;
+    }
+    button:hover { border-color: #64748b; }
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    button.primary:hover { background: var(--accent-hover); }
+    button.active {
+      background: #1d4ed8;
+      border-color: #60a5fa;
+    }
+    button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    .pill {
+      font-size: 12px;
+      color: var(--muted);
+      min-width: 72px;
+      text-align: center;
+      font-variant-numeric: tabular-nums;
+    }
+    main.workspace {
+      flex: 1;
+      display: flex;
+      min-height: 0;
+    }
+    aside.sidebar {
+      width: 250px;
+      background: #131c31;
+      border-right: 1px solid var(--border);
+      padding: 14px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    aside.sidebar.hidden { display: none; }
+    .sidebar h4 {
+      margin: 0;
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.8px;
+      color: var(--muted);
+    }
+    .toc-items {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .toc-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 8px;
+      padding: 6px 8px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 13px;
+      color: #cbd5e1;
+      background: transparent;
+      border: none;
+      text-align: left;
+      width: 100%;
+    }
+    .toc-item:hover { background: #1e293b; color: #fff; }
+    .toc-item.lvl-2 { padding-left: 18px; font-size: 12.5px; color: #94a3b8; }
+    .toc-item.lvl-3 { padding-left: 28px; font-size: 12px; color: #64748b; }
+    .toc-pg { font-size: 11px; color: #64748b; flex-shrink: 0; }
+    section.stage {
+      flex: 1;
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+      padding: 24px;
+      overflow: auto;
+      gap: 24px;
+    }
+    .canvas-frame {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+    }
+    canvas#epub-canvas {
+      border-radius: 6px;
+      box-shadow: 0 18px 45px rgba(0, 0, 0, 0.55);
+      background: #fcfaf5;
+      width: 520px;
+      height: 680px;
+      user-select: none;
+    }
+    section.editor-drawer {
+      width: 420px;
+      background: var(--surface);
+      border-left: 1px solid var(--border);
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    section.editor-drawer.hidden { display: none; }
+    textarea#source-editor {
+      flex: 1;
+      min-height: 520px;
+      resize: none;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12.5px;
+      line-height: 1.5;
+      padding: 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #0f172a;
+      color: #e2e8f0;
+    }
+    footer.statusbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 6px 16px;
+      font-size: 12px;
+      color: var(--muted);
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+      gap: 12px;
+    }
+    .selection-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      max-width: 60%;
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+    input[type="file"] { display: none; }
+  </style>
+</head>
+<body>
+  <header class="toolbar">
+    <span class="brand">WASM E-Pub Engine</span>
+
+    <div class="group">
+      <select id="chapter-select" title="Load sample chapter">
+        <option value="./samples/chapter1.xhtml">Ch 1: Deterministic Typography</option>
+        <option value="./samples/chapter2.xhtml">Ch 2: Grids &amp; Tables</option>
+      </select>
+      <input id="url-input" type="text" placeholder="./samples/chapter1.xhtml" style="width: 180px;" />
+      <button id="load-url-btn">Load URL</button>
+      <label for="file-input" style="cursor:pointer;">
+        <button type="button" id="file-btn">Open File</button>
+      </label>
+      <input id="file-input" type="file" accept=".html,.xhtml,.htm,.xml" />
+    </div>
+
+    <div class="group">
+      <button id="prev-btn" title="Previous page (Left Arrow)">&larr; Prev</button>
+      <span id="page-indicator" class="pill">Page 1 / 1</span>
+      <button id="next-btn" title="Next page (Right Arrow)">Next &rarr;</button>
+      <button id="mode-btn" class="active" title="Toggle Paginated vs Continuous Scroll">Paginated</button>
+    </div>
+
+    <div class="group">
+      <button id="zoom-out-btn" title="Zoom Out">-</button>
+      <span id="zoom-indicator" class="pill" style="min-width: 48px;">100%</span>
+      <button id="zoom-in-btn" title="Zoom In">+</button>
+    </div>
+
+    <div class="group">
+      <button id="toc-toggle-btn" class="active">TOC</button>
+      <button id="source-toggle-btn">Source</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <aside id="toc-sidebar" class="sidebar">
+      <h4>Table of Contents</h4>
+      <div id="toc-list" class="toc-items"></div>
+    </aside>
+
+    <section class="stage">
+      <div class="canvas-frame">
+        <canvas id="epub-canvas" width="520" height="680"></canvas>
+      </div>
+    </section>
+
+    <section id="source-drawer" class="editor-drawer hidden">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <strong style="font-size:13px;">HTML / XHTML Source</strong>
+        <button id="apply-source-btn" class="primary">Render Source</button>
+      </div>
+      <textarea id="source-editor" spellcheck="false"></textarea>
+    </section>
+  </main>
+
+  <footer class="statusbar">
+    <span id="status-info">Initializing WASM engine...</span>
+    <div class="selection-bar">
+      <span id="selection-preview"></span>
+      <button id="copy-selection-btn" style="display:none;padding:2px 8px;font-size:11px;">Copy Selection</button>
+    </div>
+  </footer>
+
+  <script type="module">
+    import { createEpubReader } from './sdk/epub-renderer.js';
+
+    const canvas = document.getElementById('epub-canvas');
+    const chapterSelect = document.getElementById('chapter-select');
+    const urlInput = document.getElementById('url-input');
+    const fileInput = document.getElementById('file-input');
+    const prevBtn = document.getElementById('prev-btn');
+    const nextBtn = document.getElementById('next-btn');
+    const pageIndicator = document.getElementById('page-indicator');
+    const modeBtn = document.getElementById('mode-btn');
+    const zoomOutBtn = document.getElementById('zoom-out-btn');
+    const zoomInBtn = document.getElementById('zoom-in-btn');
+    const zoomIndicator = document.getElementById('zoom-indicator');
+    const tocSidebar = document.getElementById('toc-sidebar');
+    const tocList = document.getElementById('toc-list');
+    const tocToggleBtn = document.getElementById('toc-toggle-btn');
+    const sourceDrawer = document.getElementById('source-drawer');
+    const sourceToggleBtn = document.getElementById('source-toggle-btn');
+    const sourceEditor = document.getElementById('source-editor');
+    const applySourceBtn = document.getElementById('apply-source-btn');
+    const statusInfo = document.getElementById('status-info');
+    const selectionPreview = document.getElementById('selection-preview');
+    const copySelectionBtn = document.getElementById('copy-selection-btn');
+
+    let reader = null;
+    const BASE_WIDTH = 520;
+    const BASE_HEIGHT = 680;
+    let currentZoom = 1.0;
+
+    function syncUI(state) {
+      const m = state.metrics;
+      pageIndicator.textContent = m.paginated
+        ? `Page ${m.currentPage + 1} / ${m.pageCount}`
+        : `${Math.round(m.scrollY)} / ${Math.round(m.documentHeight)} px`;
+
+      prevBtn.disabled = m.paginated && m.currentPage <= 0;
+      nextBtn.disabled = m.paginated && m.currentPage >= m.pageCount - 1;
+
+      modeBtn.textContent = m.paginated ? 'Paginated' : 'Scroll';
+      modeBtn.classList.toggle('active', m.paginated);
+
+      zoomIndicator.textContent = `${Math.round(m.zoom * 100)}%`;
+      canvas.style.width = `${Math.round(BASE_WIDTH * m.zoom)}px`;
+      canvas.style.height = `${Math.round(BASE_HEIGHT * m.zoom)}px`;
+
+      statusInfo.textContent =
+        `${m.title || 'Untitled'} • Buffer ${m.renderWidth}×${m.renderHeight} px • ` +
+        `Doc height ${Math.round(m.documentHeight)} px • Blitz + Vello CPU`;
+
+      // Update TOC
+      tocList.innerHTML = '';
+      for (const entry of state.toc || []) {
+        const btn = document.createElement('button');
+        btn.className = `toc-item lvl-${entry.level}`;
+        btn.innerHTML = `<span>${escapeHtml(entry.text)}</span><span class="toc-pg">p.${entry.pageIndex + 1}</span>`;
+        btn.addEventListener('click', () => {
+          reader.goToPage(entry.pageIndex);
+        });
+        tocList.appendChild(btn);
+      }
+
+      // Selection preview
+      const sel = (state.selectedText || '').trim();
+      if (sel) {
+        selectionPreview.textContent = `Selected: "${sel.slice(0, 60)}${sel.length > 60 ? '…' : ''}"`;
+        copySelectionBtn.style.display = 'inline-block';
+      } else {
+        selectionPreview.textContent = '';
+        copySelectionBtn.style.display = 'none';
+      }
+    }
+
+    function escapeHtml(s) {
+      return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    async function loadChapterUrl(url) {
+      urlInput.value = url;
+      const resp = await fetch(new URL(url, window.location.href).href);
+      const text = await resp.text();
+      sourceEditor.value = text;
+      await reader.loadUrl(url);
+    }
+
+    async function main() {
+      reader = await createEpubReader({
+        canvas,
+        width: BASE_WIDTH,
+        height: BASE_HEIGHT,
+        hidpiScale: window.devicePixelRatio || 1,
+        zoom: currentZoom,
+        paginated: true,
+        onChange: syncUI,
+        onExternalLink: (href) => {
+          statusInfo.textContent = `External link clicked: ${href}`;
+        },
+      });
+
+      await loadChapterUrl('./samples/chapter1.xhtml');
+
+      chapterSelect.addEventListener('change', () => loadChapterUrl(chapterSelect.value));
+      document.getElementById('load-url-btn').addEventListener('click', () => {
+        if (urlInput.value.trim()) loadChapterUrl(urlInput.value.trim());
+      });
+
+      document.getElementById('file-btn').addEventListener('click', () => fileInput.click());
+      fileInput.addEventListener('change', async () => {
+        const file = fileInput.files && fileInput.files[0];
+        if (!file) return;
+        const text = await file.text();
+        sourceEditor.value = text;
+        const isXhtml = /\.xhtml$/i.test(file.name) || text.trimStart().startsWith('<?xml');
+        await reader.loadSource(text, { isXhtml, fetchPending: true });
+      });
+
+      prevBtn.addEventListener('click', () => reader.prevPage());
+      nextBtn.addEventListener('click', () => reader.nextPage());
+      modeBtn.addEventListener('click', () => reader.setPaginated(!reader.paginated));
+
+      zoomInBtn.addEventListener('click', () => {
+        currentZoom = Math.min(2.0, +(currentZoom + 0.25).toFixed(2));
+        reader.setZoom(currentZoom);
+      });
+      zoomOutBtn.addEventListener('click', () => {
+        currentZoom = Math.max(0.5, +(currentZoom - 0.25).toFixed(2));
+        reader.setZoom(currentZoom);
+      });
+
+      tocToggleBtn.addEventListener('click', () => {
+        tocSidebar.classList.toggle('hidden');
+        tocToggleBtn.classList.toggle('active', !tocSidebar.classList.contains('hidden'));
+      });
+      sourceToggleBtn.addEventListener('click', () => {
+        sourceDrawer.classList.toggle('hidden');
+        sourceToggleBtn.classList.toggle('active', !sourceDrawer.classList.contains('hidden'));
+      });
+      applySourceBtn.addEventListener('click', async () => {
+        const src = sourceEditor.value;
+        const isXhtml = src.trimStart().startsWith('<?xml');
+        await reader.loadSource(src, { isXhtml, fetchPending: true });
+      });
+
+      copySelectionBtn.addEventListener('click', async () => {
+        const text = reader.getSelectedText();
+        if (text && navigator.clipboard) {
+          await navigator.clipboard.writeText(text);
+          statusInfo.textContent = 'Copied selected text to clipboard.';
+        }
+      });
+
+      window.addEventListener('keydown', (e) => {
+        if (document.activeElement === sourceEditor || document.activeElement === urlInput) return;
+        if (e.key === 'ArrowRight' || e.key === 'PageDown') {
+          e.preventDefault();
+          reader.nextPage();
+        } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+          e.preventDefault();
+          reader.prevPage();
+        }
+      });
+    }
+
+    main().catch((err) => {
+      console.error(err);
+      statusInfo.textContent = `Error: ${err}`;
+    });
+  </script>
+</body>
+</html>

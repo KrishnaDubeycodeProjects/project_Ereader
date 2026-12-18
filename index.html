@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <link rel="icon" href="data:," />
+  <title>Deterministic Rust E-Publication Engine</title>
+  <style>
+    body {
+      font-family: system-ui, sans-serif;
+      display: flex;
+      gap: 24px;
+      padding: 24px;
+      background: #0f172a;
+      color: #f8fafc;
+      margin: 0;
+    }
+    .panel {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .toolbar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    textarea {
+      height: 540px;
+      font-family: monospace;
+      font-size: 13.5px;
+      padding: 12px;
+      border-radius: 8px;
+      border: 1px solid #334155;
+      background: #1e293b;
+      color: #e2e8f0;
+      line-height: 1.5;
+    }
+    canvas {
+      border-radius: 8px;
+      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.4);
+      width: 520px;
+      height: 680px;
+      background: #fcfaf5;
+    }
+    button {
+      padding: 8px 14px;
+      font-weight: 600;
+      cursor: pointer;
+      background: #2563eb;
+      color: white;
+      border: none;
+      border-radius: 8px;
+    }
+    button.secondary {
+      background: #1e293b;
+      border: 1px solid #334155;
+    }
+    button:hover { background: #1d4ed8; }
+    button.secondary:hover { background: #334155; }
+    a.reader-link {
+      color: #93c5fd;
+      font-size: 13px;
+      margin-left: auto;
+    }
+  </style>
+</head>
+<body>
+  <div class="panel">
+    <div class="toolbar">
+      <h3 style="margin:0;">XHTML / HTML E-Publication Source</h3>
+      <a class="reader-link" href="./host.html">Open Full E-Reader Shell (host.html) &rarr;</a>
+    </div>
+    <textarea id="xhtml-input">
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head>
+  <title>Chapter 1: Deterministic Typography</title>
+  <link rel="stylesheet" href="./samples/epub.css" />
+</head>
+<body>
+  <div class="chapter-kicker">Chapter 1</div>
+  <h1>Deterministic Typography</h1>
+  <p>
+    Every glyph, line break, and margin on this page is computed inside WebAssembly using Blitz (Stylo + Taffy + Parley) and Vello CPU.
+  </p>
+  <blockquote>
+    "Whether opened in Chrome, Safari, Firefox, or an embedded mobile WebView, this page renders pixel-for-pixel identically."
+  </blockquote>
+  <h2>Consistent Pagination</h2>
+  <p>
+    Because the font binary is embedded inside the WASM module and rasterized via Vello CPU, browser-specific CSS quirks never alter line wrapping or page breaks.
+  </p>
+  <div class="callout">
+    <p>Note: Edit any HTML/CSS on the left, click Render, or use Prev/Next/Zoom to inspect deterministic pagination.</p>
+  </div>
+</body>
+</html>
+    </textarea>
+    <div class="toolbar">
+      <button id="render-btn">Render E-Publication</button>
+      <button id="prev-btn" class="secondary">&larr; Prev Page</button>
+      <span id="page-label" style="font-size:13px;color:#cbd5e1;">Page 1 / 1</span>
+      <button id="next-btn" class="secondary">Next Page &rarr;</button>
+      <button id="zoom-out-btn" class="secondary">-</button>
+      <span id="zoom-label" style="font-size:13px;color:#cbd5e1;">100%</span>
+      <button id="zoom-in-btn" class="secondary">+</button>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h3 style="margin:0;">WASM Pixel Buffer Output (520 × 680)</h3>
+    <canvas id="epub-canvas" width="520" height="680"></canvas>
+  </div>
+
+  <script type="module">
+    import { createEpubReader } from './sdk/epub-renderer.js';
+
+    async function main() {
+      const canvas = document.getElementById('epub-canvas');
+      let zoom = 1.0;
+
+      const reader = await createEpubReader({
+        canvas,
+        width: 520,
+        height: 680,
+        hidpiScale: 1,
+        zoom,
+        paginated: true,
+        onChange: ({ metrics }) => {
+          document.getElementById('page-label').textContent =
+            `Page ${metrics.currentPage + 1} / ${metrics.pageCount}`;
+          document.getElementById('zoom-label').textContent =
+            `${Math.round(metrics.zoom * 100)}%`;
+          canvas.style.width = `${Math.round(520 * metrics.zoom)}px`;
+          canvas.style.height = `${Math.round(680 * metrics.zoom)}px`;
+        },
+      });
+
+      const render = async () => {
+        const source = document.getElementById('xhtml-input').value;
+        await reader.loadSource(source, {
+          baseUrl: new URL('./index.html', window.location.href).href,
+          isXhtml: source.trimStart().startsWith('<?xml'),
+          fetchPending: true,
+        });
+      };
+
+      document.getElementById('render-btn').addEventListener('click', render);
+      document.getElementById('prev-btn').addEventListener('click', () => reader.prevPage());
+      document.getElementById('next-btn').addEventListener('click', () => reader.nextPage());
+      document.getElementById('zoom-in-btn').addEventListener('click', () => {
+        zoom = Math.min(2.0, +(zoom + 0.25).toFixed(2));
+        reader.setZoom(zoom);
+      });
+      document.getElementById('zoom-out-btn').addEventListener('click', () => {
+        zoom = Math.max(0.5, +(zoom - 0.25).toFixed(2));
+        reader.setZoom(zoom);
+      });
+
+      await render();
+    }
+
+    main().catch((err) => {
+      console.error(err);
+      alert(err);
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Chapter 2: Grids, Tables &amp; Complex Layouts</title>
+  <link rel="stylesheet" href="epub.css" />
+</head>
+<body>
+  <div class="chapter-kicker">Chapter 2</div>
+  <h1 id="top">Grids, Tables &amp; Multi-Column Spreads</h1>
+
+  <p>
+    Modern technical e-publications require far more than single-column prose. Specifications, textbooks, and journals rely on structured tables, side-by-side comparison cards, and vector diagrams.
+  </p>
+
+  <h2 id="sec-grid">2.1 Two-Column CSS Grid Comparison</h2>
+  <div class="two-col">
+    <div class="card">
+      <h4>Native Browser Engine</h4>
+      <p>Font metrics, subpixel rounding, and CSS defaults diverge across Blink, WebKit, and Gecko.</p>
+    </div>
+    <div class="card">
+      <h4>Embedded WASM Engine</h4>
+      <p>Single deterministic Rust layout and software rasterizer produces identical RGBA frames everywhere.</p>
+    </div>
+  </div>
+
+  <h2 id="sec-tables">2.2 Deterministic Table Layout</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Subsystem</th>
+        <th>Crate</th>
+        <th>Responsibility</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>HTML/XHTML</td>
+        <td>blitz-html</td>
+        <td>DOM parsing via html5ever &amp; xml5ever</td>
+      </tr>
+      <tr>
+        <td>CSS Cascade</td>
+        <td>stylo</td>
+        <td>Selectors, custom properties &amp; computed style</td>
+      </tr>
+      <tr>
+        <td>Box Layout</td>
+        <td>taffy</td>
+        <td>Flexbox, CSS Grid, block &amp; table sizing</td>
+      </tr>
+      <tr>
+        <td>Typography</td>
+        <td>parley</td>
+        <td>Shaping &amp; line-breaking with embedded fonts</td>
+      </tr>
+      <tr>
+        <td>Rasterizer</td>
+        <td>anyrender_vello_cpu</td>
+        <td>Deterministic CPU pixel output to canvas</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <div class="callout">
+    <p><strong>Visual Regression Suite:</strong> This chapter serves as a cross-browser pixel-comparison target across Chromium, Edge, Firefox, and WebKit.</p>
+  </div>
+
+  <div class="chapter-nav">
+    <a href="chapter1.xhtml">&larr; Previous: Chapter 1</a>
+    <span>Chapter 2 of 2</span>
+  </div>
+</body>
+</html>

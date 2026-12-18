@@ -1,0 +1,16 @@
+{
+  "name": "pro",
+  "type": "module",
+  "description": "Deterministic, embedded e-publication mini-browser engine compiled to WebAssembly using Blitz and Vello CPU",
+  "version": "0.1.0",
+  "files": [
+    "pro_bg.wasm",
+    "pro.js",
+    "pro.d.ts"
+  ],
+  "main": "pro.js",
+  "types": "pro.d.ts",
+  "sideEffects": [
+    "./snippets/*"
+  ]
+}

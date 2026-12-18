@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Chapter 1: Deterministic Typography</title>
+  <link rel="stylesheet" href="epub.css" />
+</head>
+<body>
+  <div class="chapter-kicker">Chapter 1</div>
+  <h1 id="top">Deterministic Typography &amp; Layout</h1>
+
+  <p>
+    Every glyph, line break, table cell, and margin on this page is computed inside WebAssembly using
+    <strong>Blitz</strong> (Stylo + Taffy + Parley) paired with <strong>Vello CPU</strong> rasterization.<sup><a href="#fn-1">[1]</a></sup>
+    The host browser acts purely as a passive pixel screen.
+  </p>
+
+  <div class="toc-box">
+    <h3>In This Chapter</h3>
+    <ul class="toc-list">
+      <li><a href="#sec-typography">1.1 Locked-Down Embedded Fonts</a></li>
+      <li><a href="#sec-pipeline">1.2 Self-Contained Rendering Pipeline</a></li>
+      <li><a href="#sec-pagination">1.3 Line-Aware Page Breaks</a></li>
+      <li><a href="#fn-1">Footnotes &amp; Cross-References</a></li>
+    </ul>
+  </div>
+
+  <blockquote id="sec-quote">
+    "Whether opened in Chrome, Safari, Firefox, Edge, or an embedded mobile WebView, this e-publication renders with identical line wrapping and page boundaries."
+  </blockquote>
+
+  <h2 id="sec-typography">1.1 Locked-Down Embedded Fonts</h2>
+  <p>
+    Traditional web browsers substitute fallback fonts depending on the host operating system. Windows ships Segoe UI and Times New Roman, macOS ships San Francisco and Times, and Linux distributions substitute Liberation or DejaVu metrics. Even subtle differences in glyph advance widths cause paragraphs to wrap differently and push chapter endings onto different pages.
+  </p>
+  <p>
+    By bundling the publication font binary directly inside the compiled WebAssembly module and disabling OS system font discovery, Parley shapes every run using identical OpenType tables everywhere.
+  </p>
+
+  <h2 id="sec-pipeline">1.2 Self-Contained Rendering Pipeline</h2>
+  <div class="figure-box">
+    <img src="diagram.svg" alt="Blitz to Vello CPU pipeline diagram" />
+    <p class="figure-caption">Figure 1.1: In-memory HTML/CSS to RGBA pixel pipeline inside WebAssembly.</p>
+  </div>
+
+  <div class="callout">
+    <p><strong>Interactive Reader:</strong> Drag across any text on the canvas to select it, hover links for pointer hit-testing, or click footnote and TOC links to jump cleanly.</p>
+  </div>
+
+  <h2 id="sec-pagination">1.3 Line-Aware Page Breaks</h2>
+  <p>
+    Naive canvas scrolling slices the vertical axis at exact multiples of the viewport height, often bisecting the last line of text horizontally across two pages. Our deterministic paginator inspects Parley's computed line-box coordinates for every inline root and snaps page boundaries cleanly above any straddling line.
+  </p>
+  <p>
+    Optical zoom scales the pixel rasterization density while keeping the CSS layout width invariant. As a result, zooming from 100% to 150% produces razor-sharp vector text without altering a single line break or shifting any page number.
+  </p>
+  <p>
+    Authors write clean semantic XHTML and CSS once—with zero vendor prefixes, zero browser-specific hacks, and zero unexpected reflow across devices.
+  </p>
+
+  <div class="footnotes">
+    <p id="fn-1"><strong>[1]</strong> Blitz combines Servo's Stylo CSS cascade, Taffy Flexbox/Grid layout, and Parley text shaping, painted to raw RGBA via <code>anyrender_vello_cpu</code>. <a href="#top">Back to top</a></p>
+  </div>
+
+  <div class="chapter-nav">
+    <span>Chapter 1 of 2</span>
+    <a href="chapter2.xhtml">Next: Chapter 2 (Grids &amp; Tables) &rarr;</a>
+  </div>
+</body>
+</html>
