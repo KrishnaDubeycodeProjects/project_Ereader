@@ -280,18 +280,26 @@
       flex-direction: column;
       align-items: center;
     }
-    canvas#epub-canvas {
+    canvas#epub-canvas,
+    #epub-dom-container {
       border-radius: var(--radius);
       border: 1px solid var(--border);
       box-shadow: 0 2px 6px rgba(24, 24, 27, 0.05), 0 12px 28px rgba(24, 24, 27, 0.08);
       background: #fcfaf5;
       width: 520px;
       max-width: 100%;
+    }
+    canvas#epub-canvas {
       height: auto !important;
       aspect-ratio: 520 / 680;
       user-select: none;
       touch-action: pan-y manipulation;
       display: block;
+    }
+    #epub-dom-container {
+      height: 680px;
+      overflow: hidden;
+      position: relative;
     }
 
     .editor-head {
@@ -452,10 +460,13 @@
         <option value="./samples/chapter1.xhtml">Chapter 1</option>
         <option value="./samples/chapter2.xhtml">Chapter 2</option>
       </select>
-      <label for="file-input" style="cursor:pointer;">
-        <button type="button" id="file-btn" class="outline">Open File</button>
-      </label>
-      <input id="file-input" type="file" accept=".html,.xhtml,.htm,.xml" />
+      <select id="backend-select" aria-label="Rendering backend">
+        <option value="blitz">Blitz (WASM Canvas)</option>
+        <option value="dom">Host DOM (Plan D)</option>
+        <option value="exact">Exact / Pre-Paginated (Mode 2)</option>
+      </select>
+      <button type="button" id="file-btn" class="outline">Open File</button>
+      <input id="file-input" type="file" accept=".html,.xhtml,.htm,.xml,.epub" />
     </div>
 
     <div class="toolbar-cluster">
@@ -504,6 +515,7 @@
     <section class="stage">
       <div class="canvas-frame">
         <canvas id="epub-canvas" width="520" height="680"></canvas>
+        <div id="epub-dom-container" style="display:none; width:520px; height:680px;"></div>
       </div>
     </section>
   </main>
@@ -520,7 +532,9 @@
     import { createEpubReader } from './sdk/epub-renderer.js';
 
     const canvas = document.getElementById('epub-canvas');
+    const domContainer = document.getElementById('epub-dom-container');
     const chapterSelect = document.getElementById('chapter-select');
+    const backendSelect = document.getElementById('backend-select');
     const fileInput = document.getElementById('file-input');
     const prevBtn = document.getElementById('prev-btn');
     const nextBtn = document.getElementById('next-btn');
@@ -556,6 +570,18 @@
     const BASE_HEIGHT = 680;
     let currentZoom = 1.0;
 
+    const urlParams = new URLSearchParams(window.location.search);
+    const backendParam = (urlParams.get('backend') || '').toLowerCase();
+    const backend = backendParam === 'dom' ? 'dom' : (backendParam === 'exact' ? 'exact' : 'blitz');
+    backendSelect.value = backend;
+    if (backend === 'dom' || backend === 'exact') {
+      canvas.style.display = 'none';
+      domContainer.style.display = 'block';
+    } else {
+      canvas.style.display = 'block';
+      domContainer.style.display = 'none';
+    }
+
     function syncUI(state) {
       const m = state.metrics;
       pageIndicator.textContent = m.paginated
@@ -569,12 +595,25 @@
       modeBtn.classList.toggle('active', m.paginated);
 
       zoomIndicator.textContent = `${Math.round(m.zoom * 100)}%`;
-      canvas.style.width = `${Math.round(BASE_WIDTH * m.zoom)}px`;
-      canvas.style.height = `${Math.round(BASE_HEIGHT * m.zoom)}px`;
+      const scaledW = Math.round(BASE_WIDTH * m.zoom);
+      const scaledH = Math.round(BASE_HEIGHT * m.zoom);
+      if (backend === 'dom' || backend === 'exact') {
+        domContainer.style.width = `${backend === 'exact' ? Math.max(520, scaledW + 40) : scaledW}px`;
+        domContainer.style.height = `${backend === 'exact' ? Math.max(680, scaledH + 64) : scaledH}px`;
+      } else {
+        canvas.style.width = `${scaledW}px`;
+        canvas.style.height = `${scaledH}px`;
+      }
 
+      const engineLabel =
+        backend === 'dom'
+          ? 'Host DOM + epub-core WASM'
+          : (backend === 'exact'
+            ? 'Mode 2 Exact (Pre-Paginated + perfect-freehand + PDF.js)'
+            : 'Blitz + Vello CPU');
       statusInfo.textContent =
         `${m.title || 'Untitled'} • ${m.renderWidth}×${m.renderHeight} px • ` +
-        `Doc height ${Math.round(m.documentHeight)} px • Blitz + Vello CPU`;
+        `Doc height ${Math.round(m.documentHeight)} px • ${engineLabel}`;
 
       tocList.innerHTML = '';
       for (const entry of state.toc || []) {
@@ -635,8 +674,14 @@
       tabOutputBtn.addEventListener('click', () => setMobileTab('output'));
       tabTocBtn.addEventListener('click', () => setMobileTab('toc'));
 
-      reader = await createEpubReader({
-        canvas,
+      backendSelect.addEventListener('change', () => {
+        const nextUrl = new URL(window.location.href);
+        nextUrl.searchParams.set('backend', backendSelect.value);
+        window.location.href = nextUrl.href;
+      });
+
+      const readerOptions = {
+        backend,
         width: BASE_WIDTH,
         height: BASE_HEIGHT,
         hidpiScale: window.devicePixelRatio || 1,
@@ -646,7 +691,16 @@
         onExternalLink: (href) => {
           statusInfo.textContent = `External link: ${href}`;
         },
-      });
+      };
+      if (backend === 'dom' || backend === 'exact') {
+        readerOptions.container = domContainer;
+        if (backend === 'exact' && urlParams.get('book')) {
+          readerOptions.bookId = urlParams.get('book');
+        }
+      } else {
+        readerOptions.canvas = canvas;
+      }
+      reader = await createEpubReader(readerOptions);
 
       await loadChapterUrl('./samples/chapter1.xhtml', false);
 
@@ -659,6 +713,16 @@
       fileInput.addEventListener('change', async () => {
         const file = fileInput.files && fileInput.files[0];
         if (!file) return;
+        if (/\.epub$/i.test(file.name)) {
+          if (backend === 'dom' && typeof reader.openEpub === 'function') {
+            const bytes = new Uint8Array(await file.arrayBuffer());
+            await reader.openEpub(bytes);
+            if (window.innerWidth <= 900) setMobileTab('output');
+          } else {
+            statusInfo.textContent = 'Opening .epub files requires Host DOM (Plan D) backend.';
+          }
+          return;
+        }
         const text = await file.text();
         sourceEditor.value = text;
         const isXhtml = /\.xhtml$/i.test(file.name) || text.trimStart().startsWith('<?xml');
@@ -667,7 +731,12 @@
 
       prevBtn.addEventListener('click', () => reader.prevPage());
       nextBtn.addEventListener('click', () => reader.nextPage());
-      modeBtn.addEventListener('click', () => reader.setPaginated(!reader.paginated));
+      modeBtn.addEventListener('click', () => {
+        const isPaginated = typeof reader.paginated === 'boolean'
+          ? reader.paginated
+          : Boolean(reader.getMetrics && reader.getMetrics().paginated);
+        reader.setPaginated(!isPaginated);
+      });
 
       zoomInBtn.addEventListener('click', () => {
         currentZoom = Math.min(2.0, +(currentZoom + 0.25).toFixed(2));

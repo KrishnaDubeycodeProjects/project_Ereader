@@ -1,0 +1,16 @@
+{
+  "name": "engine-dom",
+  "type": "module",
+  "description": "Plan D thin WASM core bindings exposing epub-core to host DOM backend",
+  "version": "0.1.0",
+  "files": [
+    "epub_dom_bg.wasm",
+    "epub_dom.js",
+    "epub_dom.d.ts"
+  ],
+  "main": "epub_dom.js",
+  "types": "epub_dom.d.ts",
+  "sideEffects": [
+    "./snippets/*"
+  ]
+}

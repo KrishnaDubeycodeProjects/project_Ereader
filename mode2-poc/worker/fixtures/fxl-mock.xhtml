@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=520, height=680"/>
+  <title>FXL Pre-Paginated Spread Mock</title>
+  <style>
+    body { margin: 0; width: 520px; height: 680px; position: relative; background: linear-gradient(135deg, #fef3c7 0%, #dbeafe 100%); font-family: Georgia, serif; }
+    .banner { position: absolute; top: 36px; left: 32px; right: 32px; background: #1e3a8a; color: #ffffff; padding: 20px 24px; border-radius: 10px; }
+    .banner h1 { margin: 0; font-size: 26px; }
+    .card { position: absolute; top: 160px; left: 32px; right: 32px; bottom: 72px; background: rgba(255,255,255,0.92); border: 2px solid #93c5fd; border-radius: 12px; padding: 24px; }
+    .math-box { margin-top: 20px; padding: 14px; background: #eff6ff; border-radius: 8px; text-align: center; font-size: 20px; }
+    .caption { position: absolute; bottom: 24px; left: 32px; right: 32px; text-align: center; font-size: 12px; color: #334155; }
+  </style>
+</head>
+<body>
+  <div class="banner"><h1>Scholastic-Style Fixed Layout</h1></div>
+  <div class="card">
+    <p>This page declares <code>&lt;meta name="viewport" content="width=520, height=680"/&gt;</code> (<code>rendition:layout="pre-paginated"</code>).</p>
+    <p>Every element uses exact coordinates so stylus ink <code>[0..1]</code> stays glued forever across Chrome, Firefox, and Safari.</p>
+    <div class="math-box">
+      <math xmlns="http://www.w3.org/1998/Math/MathML" display="block">
+        <mrow>
+          <mi>x</mi><mo>=</mo>
+          <mfrac>
+            <mrow><mo>&#x2212;</mo><mi>b</mi><mo>&#x00B1;</mo><msqrt><msup><mi>b</mi><mn>2</mn></msup><mo>&#x2212;</mo><mn>4</mn><mi>a</mi><mi>c</mi></msqrt></mrow>
+            <mrow><mn>2</mn><mi>a</mi></mrow>
+          </mfrac>
+        </mrow>
+      </math>
+    </div>
+  </div>
+  <div class="caption">Fixed-Layout Page 1 &bull; Exact Coordinate Plane [0..1]</div>
+</body>
+</html>

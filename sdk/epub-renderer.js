@@ -150,6 +150,11 @@ export class EpubReader {
     this.engine.register_asset(resolved, data);
   }
 
+  /** Clears all cached assets and pending fetch requests in the WASM engine. */
+  clearAssets() {
+    this.engine.clear_assets();
+  }
+
   /** Renders the active page/scroll offset onto the bound <canvas>. */
   render() {
     const metrics = this.getMetrics();
@@ -353,6 +358,14 @@ export class EpubReader {
     }
   }
 
+  getBackendInfo() {
+    return {
+      backend: 'blitz',
+      engine: 'Blitz + Vello CPU',
+      wasmLoaded: true,
+    };
+  }
+
   destroy() {
     for (const unsub of this._unsubs) {
       unsub();
@@ -372,9 +385,22 @@ async function defaultFetchBytes(url) {
 }
 
 /**
- * Drop-in factory to initialize WASM and create an `EpubReader` instance.
+ * Drop-in factory to initialize the selected backend (`'blitz'` default, or `'dom'` Plan D)
+ * and create a reader instance. When `options.backend === 'dom'`, the 9.8 MB Blitz WASM
+ * module is NOT initialized.
  */
 export async function createEpubReader(options) {
+  if (options && options.backend === 'exact') {
+    const { ExactEpubReader } = await import('./backends/exact-backend.js');
+    const reader = new ExactEpubReader(options);
+    await reader.init();
+    return reader;
+  }
+  if (options && options.backend === 'dom') {
+    const { DomEpubReader, ensureDomWasmReady } = await import('./backends/dom-backend.js');
+    await ensureDomWasmReady(options.wasmInput);
+    return new DomEpubReader(options);
+  }
   await ensureWasmReady(options ? options.wasmInput : undefined);
   return new EpubReader(options);
 }
