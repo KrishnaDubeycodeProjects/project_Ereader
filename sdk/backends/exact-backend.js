@@ -285,8 +285,11 @@ function injectExactStyles() {
       z-index: 3; pointer-events: none;
     }
     .exact-sel-rect {
-      position: absolute; background: rgba(37, 99, 235, 0.28);
-      border-radius: 1px; pointer-events: none;
+      position: absolute; background: rgba(59, 130, 246, 0.30);
+      border-radius: 0; pointer-events: none;
+    }
+    .exact-shell[data-theme="dark"] .exact-sel-rect {
+      background: rgba(96, 165, 250, 0.38);
     }
 
     .exact-interaction-layer {
@@ -1060,9 +1063,17 @@ export class ExactEpubReader {
         const pt = toPagePt(e);
         const pos = this._hitTestCluster(pt.x, pt.y, td);
         if (pos) {
-          this.selection.focus = pos;
-          this._syncSelectionText();
-          this._refreshVisibleSelections();
+          const prev = this.selection.focus;
+          if (!prev || prev.wi !== pos.wi || prev.ci !== pos.ci) {
+            this.selection.focus = pos;
+            if (!this._selRaf) {
+              this._selRaf = requestAnimationFrame(() => {
+                this._selRaf = 0;
+                this._syncSelectionText();
+                this._refreshVisibleSelections();
+              });
+            }
+          }
         }
         return;
       }
@@ -1085,8 +1096,13 @@ export class ExactEpubReader {
     const endInteraction = () => {
       const pi = getPageIdx();
       if (this._selecting) {
+        if (this._selRaf) {
+          cancelAnimationFrame(this._selRaf);
+          this._selRaf = 0;
+        }
         this._selecting = false;
         this._syncSelectionText();
+        this._refreshVisibleSelections();
         if (this.tool === 'highlight' && this.getSelectedText()) {
           this._commitHighlightFromSelection();
         } else {
@@ -1793,7 +1809,9 @@ export class ExactEpubReader {
     if (!ord || ord.pageIndex !== pageIndex) return [];
     const td = this.textCache.get(pageIndex);
     if (!td) return [];
-    const rects = [];
+
+    // Collect raw word/cluster rects tagged with their visual line index
+    const raw = [];
     for (let wi = ord.start.wi; wi <= ord.end.wi; wi++) {
       const w = td.words[wi];
       if (!w) continue;
@@ -1807,15 +1825,79 @@ export class ExactEpubReader {
         const c = cs[ci];
         if (!c) continue;
         minX = Math.min(minX, c[1]);
-        maxX = Math.max(maxX, c[1] + Math.max(1, c[2]));
+        maxX = Math.max(maxX, c[1] + Math.max(0.5, c[2]));
       }
       if (!Number.isFinite(minX)) {
         minX = w.r[0];
         maxX = w.r[0] + w.r[2];
       }
-      rects.push([minX, w.r[1], Math.max(1, maxX - minX), Math.max(2, w.r[3])]);
+      const lineIdx = td.lines?.length
+        ? td.lines.findIndex((ln) => wi >= ln.words[0] && wi < ln.words[1])
+        : -1;
+      raw.push([minX, w.r[1], Math.max(1, maxX - minX), Math.max(2, w.r[3]), lineIdx]);
     }
-    return rects;
+    if (!raw.length) return [];
+
+    // Merge words on the same visual line into ONE continuous, seam-free bar (like native browser selection)
+    const groups = [];
+    for (const seg of raw) {
+      const [x, y, w, h, lineIdx] = seg;
+      const cy = y + h * 0.5;
+      let g = groups.find((grp) => {
+        if (lineIdx >= 0 && grp.lineIdx >= 0) return grp.lineIdx === lineIdx;
+        const gCy = grp.minY + (grp.maxY - grp.minY) * 0.5;
+        return Math.abs(cy - gCy) <= Math.max(h, grp.maxY - grp.minY) * 0.55;
+      });
+      if (!g) {
+        g = { lineIdx, minY: y, maxY: y + h, segs: [] };
+        groups.push(g);
+      } else {
+        g.minY = Math.min(g.minY, y);
+        g.maxY = Math.max(g.maxY, y + h);
+      }
+      g.segs.push([x, x + w]);
+    }
+
+    const merged = [];
+    for (const g of groups) {
+      const lineH = Math.max(2, g.maxY - g.minY);
+      const maxGap = Math.max(36, lineH * 3.2); // bridge word spaces; split only across huge column gutters
+      g.segs.sort((a, b) => a[0] - b[0]);
+      let [curL, curR] = g.segs[0];
+      for (let i = 1; i < g.segs.length; i++) {
+        const [nl, nr] = g.segs[i];
+        if (nl - curR <= maxGap) {
+          curR = Math.max(curR, nr);
+        } else {
+          const pad = Math.min(1.5, lineH * 0.08);
+          merged.push([curL, Math.max(0, g.minY - pad), Math.max(1, curR - curL), lineH + pad * 2]);
+          curL = nl;
+          curR = nr;
+        }
+      }
+      const pad = Math.min(1.5, lineH * 0.08);
+      merged.push([curL, Math.max(0, g.minY - pad), Math.max(1, curR - curL), lineH + pad * 2]);
+    }
+
+    // Snap vertically adjacent line bars in the same column to their midpoint:
+    // removes both double-alpha overlaps AND tiny 1px white leading hairlines (like native browser selection)
+    merged.sort((a, b) => a[1] - b[1] || a[0] - b[0]);
+    for (let i = 1; i < merged.length; i++) {
+      const prev = merged[i - 1];
+      const cur = merged[i];
+      const hOverlap = Math.min(prev[0] + prev[2], cur[0] + cur[2]) - Math.max(prev[0], cur[0]);
+      if (hOverlap <= 0) continue;
+      const gap = cur[1] - (prev[1] + prev[3]);
+      const avgH = (prev[3] + cur[3]) * 0.5;
+      if (gap < 0 || gap <= avgH * 0.45) {
+        const mid = (prev[1] + prev[3] + cur[1]) * 0.5;
+        prev[3] = Math.max(1, mid - prev[1]);
+        const curBottom = cur[1] + cur[3];
+        cur[1] = mid;
+        cur[3] = Math.max(1, curBottom - mid);
+      }
+    }
+    return merged;
   }
 
   _renderSelectionOnLayer(selLayer, pageIndex) {
