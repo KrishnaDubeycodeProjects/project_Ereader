@@ -884,9 +884,13 @@ export class ExactEpubReader {
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'c') {
         const text = this.getSelectedText();
         if (text && this.bookId && !(window.getSelection()?.toString())) {
-          e.preventDefault();
-          this.copySelection().catch(() => {});
-          return;
+          // Track whether the browser dispatches a synchronous `copy` event; only fall back if it does not.
+          this._copyEventFired = false;
+          setTimeout(() => {
+            if (!this._copyEventFired && !this._destroyed) {
+              this.copySelection().catch(() => {});
+            }
+          }, 0);
         }
       }
       if (e.shiftKey && (e.key === 'ArrowRight' || e.key === 'ArrowLeft') && this.selection) {
@@ -900,6 +904,7 @@ export class ExactEpubReader {
       if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) return;
       const text = this.getSelectedText();
       if (!text || !this.bookId) return;
+      this._copyEventFired = true;
       e.preventDefault();
       if (text.length > this.quotaLeft) {
         this.copyStatus = `Copy blocked (quota: ${this.quotaLeft} left, need ${text.length})`;
@@ -1786,6 +1791,7 @@ export class ExactEpubReader {
       return;
     }
     const parts = [];
+    let lastDupKey = '';
     for (let wi = ord.start.wi; wi <= ord.end.wi; wi++) {
       const w = td.words[wi];
       if (!w) continue;
@@ -1795,6 +1801,16 @@ export class ExactEpubReader {
       if (cStart >= cEnd) continue;
       const u0 = cs[cStart] ? cs[cStart][0] : 0;
       const u1 = cs[cEnd] ? cs[cEnd][0] : w.t.length;
+      // Defensive dedupe: if an older artifact split one kerned/small-caps word into multiple
+      // entries with the exact same (t, u16) range, keep it once (and still respect trailing space).
+      const dupKey = `${w.t}|${w.u16?.[0] ?? 0}|${w.u16?.[1] ?? 0}`;
+      const isWholeWordDup = dupKey === lastDupKey && cStart === 0 && w.r && wi > 0
+        && Math.abs((td.words[wi - 1]?.r?.[1] ?? -999) - w.r[1]) <= Math.max(4, w.r[3] * 0.5);
+      if (isWholeWordDup) {
+        if (wi < ord.end.wi && w.sp === 1 && parts[parts.length - 1] !== ' ') parts.push(' ');
+        continue;
+      }
+      lastDupKey = dupKey;
       const slice = w.t.slice(u0, u1);
       if (slice) {
         parts.push(slice);

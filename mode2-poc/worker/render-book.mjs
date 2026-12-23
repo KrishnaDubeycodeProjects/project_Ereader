@@ -625,8 +625,32 @@ async function main() {
 
               range.setStart(node, start);
               range.setEnd(node, end);
-              const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0.2 && r.height > 0.2);
-              if (rects.length === 0) continue;
+              const rawRects = Array.from(range.getClientRects()).filter((r) => r.width > 0.2 && r.height > 0.2);
+              if (rawRects.length === 0) continue;
+
+              // Merge same-line client rects into ONE box per word per line.
+              // Without this, kerned / small-caps / ligature / custom-font words emit 1 rect per glyph run
+              // and duplicate the entire wordText 4-11x (breaking copy text, copy quota, search & selection seams!).
+              const rects = [];
+              for (const r of rawRects) {
+                const cy = r.top + r.height * 0.5;
+                const hit = rects.find((acc) => {
+                  const aCy = acc.top + acc.height * 0.5;
+                  return Math.abs(cy - aCy) <= Math.max(r.height, acc.height) * 0.55;
+                });
+                if (hit) {
+                  const minL = Math.min(hit.left, r.left);
+                  const minT = Math.min(hit.top, r.top);
+                  const maxR = Math.max(hit.left + hit.width, r.left + r.width);
+                  const maxB = Math.max(hit.top + hit.height, r.top + r.height);
+                  hit.left = minL;
+                  hit.top = minT;
+                  hit.width = maxR - minL;
+                  hit.height = maxB - minT;
+                } else {
+                  rects.push({ left: r.left, top: r.top, width: r.width, height: r.height });
+                }
+              }
 
               const rawClusters = [];
               for (const part of seg.segment(wordText)) {
