@@ -412,6 +412,15 @@ export class DomEpubReader {
     this.zoom = options.zoom !== undefined ? options.zoom : 1.0;
     this.paginated = options.paginated !== undefined ? Boolean(options.paginated) : true;
     this.columnGap = options.columnGap !== undefined ? Math.max(0, options.columnGap) : 0;
+    this.displayPrefs = {
+      theme: options.theme || 'light',
+      fontSizePct: 100,
+      fontFamily: 'author',
+      marginPx: null,
+      lineHeight: null,
+      ...(options.displayPrefs || {}),
+    };
+    this._currentSpineHref = '';
     this.assetFetcher = options.assetFetcher !== undefined ? options.assetFetcher : defaultFetchBytes;
     this.onChange = options.onChange !== undefined ? options.onChange : null;
     this.onExternalLink = options.onExternalLink !== undefined ? options.onExternalLink : null;
@@ -1425,21 +1434,64 @@ ${bodyInner}
     const pageH = Math.max(100, Math.round(this.height));
     const gap = Math.max(0, Math.round(this.columnGap));
 
+    const prefs = this.displayPrefs || {};
+    const theme = prefs.theme || 'light';
+    const fontPct = Math.max(70, Math.min(220, Number(prefs.fontSizePct) || 100));
+    const fontMap = {
+      author: '',
+      serif: 'Georgia, "Times New Roman", serif',
+      sans: 'system-ui, -apple-system, "Segoe UI", sans-serif',
+      mono: '"Cascadia Mono", Consolas, ui-monospace, monospace',
+      dyslexic: '"OpenDyslexic", "Comic Sans MS", system-ui, sans-serif',
+    };
+    const chosenFont = fontMap[prefs.fontFamily] || '';
+    const marginPx = prefs.marginPx !== null && prefs.marginPx !== undefined ? Math.max(8, Math.min(80, Number(prefs.marginPx) || 24)) : null;
+    const lineHeight = prefs.lineHeight ? Math.max(1.15, Math.min(2.4, Number(prefs.lineHeight))) : null;
+    const themeCss =
+      theme === 'sepia'
+        ? 'background: #f4ecd8 !important; color: #3b2f1e !important;'
+        : theme === 'dark'
+          ? 'background: #121214 !important; color: #e4e4e7 !important;'
+          : theme === 'high-contrast'
+            ? 'background: #000000 !important; color: #ffffff !important;'
+            : '';
+    const linkCss =
+      theme === 'dark' || theme === 'high-contrast'
+        ? 'a { color: #7dd3fc !important; }'
+        : theme === 'sepia'
+          ? 'a { color: #7c2d12 !important; }'
+          : '';
+    const userTypographyCss = `
+      ${chosenFont ? `body, p, li, div, span, td, th { font-family: ${chosenFont} !important; }` : ''}
+      ${fontPct !== 100 ? `body { font-size: ${fontPct}% !important; }` : ''}
+      ${lineHeight ? `body, p, li { line-height: ${lineHeight} !important; }` : ''}
+      ${marginPx !== null ? `body { padding-left: ${marginPx}px !important; padding-right: ${marginPx}px !important; }` : ''}
+      ${themeCss ? `html, body { ${themeCss} }` : ''}
+      ${linkCss}
+    `;
+
     // Read body author horizontal padding so symmetrical book margins apply per-page column.
     let colWidth = pageW;
     let effectiveGap = gap;
     if (this.paginated && doc.body && doc.defaultView) {
-      const prevStyle = styleEl.textContent;
-      styleEl.textContent = '';
-      const cs = doc.defaultView.getComputedStyle(doc.body);
-      const padL = parseFloat(cs.paddingLeft) || 0;
-      const padR = parseFloat(cs.paddingRight) || 0;
-      styleEl.textContent = prevStyle;
-      const horizPad = padL + padR;
-      if (horizPad > 0 && horizPad < pageW * 0.5) {
-        // Keep exact `stride = colWidth + effectiveGap === pageW` when gap == 0.
-        colWidth = Math.max(80, Math.round(pageW - horizPad));
-        effectiveGap = Math.max(gap, Math.round(horizPad));
+      if (marginPx !== null) {
+        const horizPad = marginPx * 2;
+        if (horizPad > 0 && horizPad < pageW * 0.55) {
+          colWidth = Math.max(80, Math.round(pageW - horizPad));
+          effectiveGap = Math.max(gap, Math.round(horizPad));
+        }
+      } else {
+        const prevStyle = styleEl.textContent;
+        styleEl.textContent = '';
+        const cs = doc.defaultView.getComputedStyle(doc.body);
+        const padL = parseFloat(cs.paddingLeft) || 0;
+        const padR = parseFloat(cs.paddingRight) || 0;
+        styleEl.textContent = prevStyle;
+        const horizPad = padL + padR;
+        if (horizPad > 0 && horizPad < pageW * 0.5) {
+          colWidth = Math.max(80, Math.round(pageW - horizPad));
+          effectiveGap = Math.max(gap, Math.round(horizPad));
+        }
       }
     }
 
@@ -1464,6 +1516,7 @@ ${bodyInner}
           -webkit-column-break-inside: auto;
           overflow: visible !important;
         }
+        ${userTypographyCss}
         img, svg, figure, table, pre {
           max-width: 100% !important;
           break-inside: avoid;
@@ -1498,6 +1551,7 @@ ${bodyInner}
           column-gap: normal !important;
           box-sizing: border-box !important;
         }
+        ${userTypographyCss}
         img, svg, figure, table, pre {
           max-width: 100% !important;
         }
@@ -2117,6 +2171,94 @@ ${bodyInner}
       return await this._handleLinkClick(info.href, this._getIframeDoc());
     }
     return { action: 'none' };
+  }
+
+  setDisplayPrefs(prefs = {}) {
+    const prevAnchor = this.getCurrentAnchor();
+    this.displayPrefs = { ...this.displayPrefs, ...prefs };
+    const doc = this._getIframeDoc();
+    if (doc) {
+      this._applyReaderStyles(doc);
+      this._computeLayoutAndPagination(doc);
+      this._extractToc(doc);
+      if (prevAnchor && (prevAnchor.sectionId || prevAnchor.quote)) {
+        this.goToAnchor(prevAnchor);
+      }
+    }
+    this._emitChange();
+  }
+
+  getDisplayPrefs() {
+    return { ...this.displayPrefs };
+  }
+
+  getCurrentAnchor() {
+    const doc = this._getIframeDoc();
+    let quote = this.getSelectedText().trim().slice(0, 80);
+    let sectionId = '';
+    if (doc) {
+      const toc = this.getToc();
+      const matching = [...toc].reverse().find((t) => (t.pageIndex || 0) <= this.currentPage);
+      if (matching?.id) sectionId = matching.id;
+      if (!quote && doc.body) {
+        const pageEls = doc.querySelectorAll('h1, h2, h3, p, li');
+        for (const el of pageEls) {
+          const r = el.getBoundingClientRect();
+          if (this.paginated ? (r.left >= -2 && r.left < this.width) : (r.top >= -2 && r.top < this.height)) {
+            const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+            if (txt.length >= 6) { quote = txt.slice(0, 80); break; }
+          }
+        }
+      }
+    }
+    return {
+      pageIndex: this.currentPage,
+      spineHref: this._currentSpineHref || this.currentUrl || '',
+      sectionId,
+      quote: quote || undefined,
+    };
+  }
+
+  goToAnchor(anchor) {
+    if (!anchor) return this.currentPage;
+    if (typeof anchor === 'number') return this.goToPage(anchor);
+    const doc = this._getIframeDoc();
+    if (doc && anchor.sectionId) {
+      const el = doc.getElementById(anchor.sectionId);
+      if (el) {
+        const r = el.getBoundingClientRect();
+        if (this.paginated) {
+          const stride = Math.max(1, this._columnStride || this.width);
+          const scrollX = doc.documentElement.scrollLeft + r.left;
+          return this.goToPage(Math.max(0, Math.round(scrollX / stride)));
+        }
+        el.scrollIntoView({ behavior: 'auto', block: 'start' });
+        return this.currentPage;
+      }
+    }
+    if (doc && anchor.quote) {
+      const needle = String(anchor.quote).trim().toLowerCase().slice(0, 40);
+      if (needle.length >= 4) {
+        const blocks = doc.querySelectorAll('h1, h2, h3, h4, p, li, td, figcaption');
+        for (const el of blocks) {
+          const txt = (el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+          if (txt.includes(needle)) {
+            const r = el.getBoundingClientRect();
+            if (this.paginated) {
+              const stride = Math.max(1, this._columnStride || this.width);
+              const scrollX = doc.documentElement.scrollLeft + r.left;
+              return this.goToPage(Math.max(0, Math.round(scrollX / stride)));
+            }
+            el.scrollIntoView({ behavior: 'auto', block: 'start' });
+            return this.currentPage;
+          }
+        }
+      }
+    }
+    if (typeof anchor.pageIndex === 'number') {
+      return this.goToPage(Math.min(this.pageCount - 1, Math.max(0, anchor.pageIndex)));
+    }
+    return this.currentPage;
   }
 
   getSecurityReport() {

@@ -163,12 +163,17 @@ async function main() {
     await cdp.send('Emulation.setScriptExecutionDisabled', { value: true });
 
     const chaptersToRender = staged.chapters.slice(0, maxChapters);
+    const chaptersDir = path.join(outDir, 'chapters');
+    fs.mkdirSync(chaptersDir, { recursive: true });
     let primaryPdfBytes = null;
+    let chIdx = 0;
 
     for (const ch of chaptersToRender) {
       const width = Math.max(200, Math.min(2000, ch.widthPx || 520));
       const height = Math.max(200, Math.min(2400, ch.heightPx || 680));
       const isFxl = ch.layout === 'pre-paginated';
+      const chapterPdfRel = `chapters/ch_${String(chIdx).padStart(2, '0')}.pdf`;
+      chIdx++;
 
       await page.setViewportSize({ width, height });
       const chUrl = `${baseUrl}/${ch.staged_file || ch.stagedFile}`;
@@ -177,17 +182,19 @@ async function main() {
       // Wait briefly for font/image layout settle (protocol-only since JS execution is disabled)
       await cdp.send('DOMSnapshot.captureSnapshot', { computedStyles: [] }).catch(() => {});
 
-      // Generate canonical Tagged PDF for the first chapter (or combined reference)
+      // Generate canonical Tagged Vector PDF for EVERY chapter (zero pixels, infinite sharpness!)
+      const pdfRes = await cdp.send('Page.printToPDF', {
+        preferCSSPageSize: true,
+        printBackground: true,
+        generateTaggedPDF: true,
+        generateDocumentOutline: true,
+      });
+      const chapterPdfBytes = Buffer.from(pdfRes.data, 'base64');
+      fs.writeFileSync(path.join(outDir, chapterPdfRel), chapterPdfBytes);
+      pdfChunks.push(chapterPdfBytes.length);
       if (!primaryPdfBytes) {
-        const pdfRes = await cdp.send('Page.printToPDF', {
-          preferCSSPageSize: true,
-          printBackground: true,
-          generateTaggedPDF: true,
-          generateDocumentOutline: true,
-        });
-        primaryPdfBytes = Buffer.from(pdfRes.data, 'base64');
+        primaryPdfBytes = chapterPdfBytes;
         fs.writeFileSync(path.join(outDir, 'book.tagged.pdf'), primaryPdfBytes);
-        pdfChunks.push(primaryPdfBytes.length);
       }
 
       // Compute exact page layout in a privileged temporary evaluation context on a cloned read-only pass
@@ -993,6 +1000,8 @@ async function main() {
           thumb: `pages/${idStr}.thumb.webp`,
           text: `pages/${idStr}.text.json`,
           forms: `pages/${idStr}.forms.json`,
+          chapterPdf: chapterPdfRel,
+          chapterPdfPage: pData.localPage + 1,
           sha256_1x: sha256(buf1x),
           bytes1x: buf1x.length,
           bytes2x: buf2x.length,

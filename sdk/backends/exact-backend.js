@@ -255,9 +255,9 @@ function injectExactStyles() {
       object-fit: contain; pointer-events: none; -webkit-user-drag: none;
     }
     /* Theme filters apply STRICTLY to .exact-page-img — NEVER invert ink, forms, highlights, or watermark */
-    .exact-shell[data-theme="sepia"] .exact-page-img { filter: sepia(0.32) contrast(0.96) brightness(0.97); }
-    .exact-shell[data-theme="dark"] .exact-page-img { filter: invert(0.9) hue-rotate(180deg); }
-    .exact-shell[data-theme="high-contrast"] .exact-page-img { filter: contrast(1.35) grayscale(1); }
+    .exact-shell[data-theme="sepia"] .exact-page-img, .exact-shell[data-theme="sepia"] .exact-pdf-canvas { filter: sepia(0.32) contrast(0.96) brightness(0.97); }
+    .exact-shell[data-theme="dark"] .exact-page-img, .exact-shell[data-theme="dark"] .exact-pdf-canvas { filter: invert(0.9) hue-rotate(180deg); }
+    .exact-shell[data-theme="high-contrast"] .exact-page-img, .exact-shell[data-theme="high-contrast"] .exact-pdf-canvas { filter: contrast(1.35) grayscale(1); }
 
     .exact-hl-layer {
       position: absolute; left: 0; top: 0; width: 100%; height: 100%;
@@ -449,7 +449,9 @@ export class ExactEpubReader {
     this.currentScale = 1.0;
     this.paginated = options.paginated !== undefined ? Boolean(options.paginated) : true;
     this.theme = options.theme || 'light';
-    this.enablePdfPreview = Boolean(options.enablePdfPreview);
+    this.enablePdfPreview = options.enablePdfPreview !== undefined ? Boolean(options.enablePdfPreview) : true;
+    this.viewMode = options.viewMode === 'pdf' ? 'pdf' : 'tiles'; // 'tiles' | 'pdf'
+    this._pdfDocs = new Map();
 
     this.onChange = options.onChange || null;
     this.onExternalLink = options.onExternalLink || null;
@@ -467,7 +469,6 @@ export class ExactEpubReader {
     this.highlightColor = 'yellow';
     this.penColor = '#1d4ed8';
     this.penWidthPx = 3;
-    this.viewMode = 'tiles'; // 'tiles' | 'pdf'
     this.thumbsOpen = false;
     this.activeDrawer = null; // 'notes' | 'cards' | 'playlists' | 'voice' | null
 
@@ -535,6 +536,7 @@ export class ExactEpubReader {
     this.renderTurn = 0;
     this._refreshPromise = null;
     this._pdfDoc = null;
+    this._pdfDocs.clear();
     this._unsubs = [];
     this._resizeObserver = null;
     this._dprMql = null;
@@ -674,7 +676,8 @@ export class ExactEpubReader {
 
     // Hide incomplete PDF.js toggle by default unless explicitly opted in
     if (this.enablePdfPreview) {
-      this.pdfBtn = mkBtn('Vector (PDF.js)', 'Switch between raster tiles and PDF.js preview');
+      this.pdfBtn = mkBtn('Vector (PDF.js)', 'Switch between raster tiles and true vector PDF.js rendering');
+      this.pdfBtn.classList.toggle('active', this.viewMode === 'pdf');
       this.topbar.appendChild(this.pdfBtn);
     }
 
@@ -727,7 +730,8 @@ export class ExactEpubReader {
 
     this.pdfCanvas = document.createElement('canvas');
     this.pdfCanvas.className = 'exact-pdf-canvas';
-    this.pdfCanvas.style.display = 'none';
+    this.pdfCanvas.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:100%;z-index:1;display:none;pointer-events:none;';
+    this.pageBox.insertBefore(this.pdfCanvas, this.hlLayer);
 
     this.drawerEl = document.createElement('aside');
     this.drawerEl.className = 'exact-drawer hidden';
@@ -745,7 +749,7 @@ export class ExactEpubReader {
     this.announcer.className = 'exact-sr-only';
     this.announcer.setAttribute('aria-live', 'polite');
 
-    this.viewport.append(this.sizer, this.scrollStrip, this.pdfCanvas);
+    this.viewport.append(this.sizer, this.scrollStrip);
     this.body.append(this.thumbsEl, this.viewport, this.drawerEl, this.popoverEl);
     this.shell.append(this.topbar, this.searchBar, this.body, this.toastEl, this.announcer);
     this.container.appendChild(this.shell);
@@ -1482,6 +1486,7 @@ export class ExactEpubReader {
     this.searchMatches = [];
     this.searchIndex = -1;
     this._pdfDoc = null;
+    this._pdfDocs.clear();
     this.currentPage = 0;
 
     try {
@@ -3167,39 +3172,55 @@ export class ExactEpubReader {
     }
   }
 
-  // --- PDF.js Optional Preview ---
+  // --- Vector PDF.js Rendering (Industry Standard — infinite sharpness, multi-chapter, overlays intact!) ---
   async _renderPdfPage(pageMeta, turn) {
-    this.sizer.style.display = 'none';
     this.scrollStrip.style.display = 'none';
+    this.sizer.style.display = 'block';
+    this.pageImg.style.display = 'none';
     this.pdfCanvas.style.display = 'block';
-    if (!this._pdfDoc) {
+
+    const pdfUrl = pageMeta.chapterPdfUrl || this.manifest.pdfUrl;
+    const pdfCacheKey = (pdfUrl || '').split('?')[0];
+    let pdfDoc = this._pdfDocs.get(pdfCacheKey);
+    if (!pdfDoc) {
       const pdfjsLib = await import('../../mode2-poc/node_modules/pdfjs-dist/build/pdf.mjs');
       pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
         '../../mode2-poc/node_modules/pdfjs-dist/build/pdf.worker.mjs',
         import.meta.url,
       ).href;
-      this._pdfDoc = await pdfjsLib.getDocument({
-        url: this.manifest.pdfUrl,
+      pdfDoc = await pdfjsLib.getDocument({
+        url: pdfUrl,
         disableStream: false,
         disableAutoFetch: true,
       }).promise;
+      this._pdfDocs.set(pdfCacheKey, pdfDoc);
     }
     if (turn !== this.renderTurn || this._destroyed) return;
-    const pdfNum = Math.min(this._pdfDoc.numPages, Math.max(1, pageMeta.index + 1));
-    const page = await this._pdfDoc.getPage(pdfNum);
+    const targetNum = pageMeta.chapterPdfPage || (pageMeta.index + 1);
+    const pdfNum = Math.min(pdfDoc.numPages, Math.max(1, targetNum));
+    const page = await pdfDoc.getPage(pdfNum);
     if (turn !== this.renderTurn || this._destroyed) return;
     const baseVp = page.getViewport({ scale: 1.0 });
     const scale = this._computeScale(pageMeta.widthPx);
     const cssW = Math.round(pageMeta.widthPx * scale);
     const rawScale = cssW / baseVp.width;
-    const cssH = baseVp.height * rawScale;
-    const safeDpr = Math.min(this.hidpiScale, Math.sqrt(16777216 / Math.max(1, cssW * cssH)), 2.5);
+    const cssH = Math.round(baseVp.height * rawScale);
+    const safeDpr = Math.min(this.hidpiScale || 1, Math.sqrt(16777216 / Math.max(1, cssW * cssH)), 4.0);
     const vp = page.getViewport({ scale: rawScale * safeDpr });
+    this.pageBox.style.width = `${cssW}px`;
+    this.pageBox.style.height = `${cssH}px`;
+    this.pageBox.style.transform = 'none';
+    this.sizer.style.width = `${cssW}px`;
+    this.sizer.style.height = `${cssH}px`;
     this.pdfCanvas.width = Math.round(vp.width);
     this.pdfCanvas.height = Math.round(vp.height);
-    this.pdfCanvas.style.width = `${Math.round(cssW)}px`;
-    this.pdfCanvas.style.height = `${Math.round(cssH)}px`;
-    await page.render({ canvasContext: this.pdfCanvas.getContext('2d'), viewport: vp }).promise;
+    this.pdfCanvas.style.width = '100%';
+    this.pdfCanvas.style.height = '100%';
+    this.watermarkEl.textContent = this.manifest.watermark || '';
+    const ctx2d = this.pdfCanvas.getContext('2d');
+    ctx2d.clearRect(0, 0, this.pdfCanvas.width, this.pdfCanvas.height);
+    await page.render({ canvasContext: ctx2d, viewport: vp }).promise;
+    this._renderInkOnPage(pageMeta.index);
   }
 
   // --- Scroll Mode (IntersectionObserver, max 7 active loaded slots) ---
@@ -3353,6 +3374,7 @@ export class ExactEpubReader {
     }
 
     this.pdfCanvas.style.display = 'none';
+    this.pageImg.style.display = 'block';
     this.scrollStrip.style.display = 'none';
     this.sizer.style.display = 'block';
 
@@ -3394,12 +3416,24 @@ export class ExactEpubReader {
 
   getCurrentAnchor() {
     const entry = this.pageMap?.pages?.[this.currentPage];
+    let quote = this.getSelectedText().trim().slice(0, 80);
+    if (!quote) {
+      const td = this.textCache.get(this.currentPage);
+      if (td?.words?.length) {
+        const parts = [];
+        for (let i = 0; i < Math.min(10, td.words.length); i++) {
+          parts.push(td.words[i].t);
+          if (td.words[i].sp === 1) parts.push(' ');
+        }
+        quote = parts.join('').replace(/\s+/g, ' ').trim().slice(0, 80);
+      }
+    }
     return {
       pageIndex: this.currentPage,
       spineHref: entry?.spineHref || '',
       sectionId: entry?.sectionId || '',
       printPageLabel: entry?.printPageLabel || '',
-      quote: this.getSelectedText().trim().slice(0, 80) || undefined,
+      quote: quote || undefined,
     };
   }
 
@@ -3407,6 +3441,22 @@ export class ExactEpubReader {
     if (!this.manifest) return 0;
     if (typeof anchor === 'number') return this.goToPage(anchor);
     if (typeof anchor === 'object' && anchor !== null) {
+      if (anchor.sectionId && this.pageMap?.pages) {
+        const hit = this.pageMap.pages.find((p) => p.sectionId === anchor.sectionId);
+        if (hit) return this.goToPage(hit.pageIndex);
+      }
+      if (anchor.quote && this.textCache.size) {
+        const entries = Array.from(this.textCache.entries());
+        const cands = entries.map(([, td]) => (td.words || []).map((w) => w.t).join(' '));
+        let idx = -1;
+        if (_rustWasmMod && typeof _rustWasmMod.mode2_find_best_anchor === 'function') {
+          idx = _rustWasmMod.mode2_find_best_anchor(anchor.quote, JSON.stringify(cands), 0.55);
+        } else {
+          const needle = anchor.quote.toLowerCase().slice(0, 32);
+          idx = cands.findIndex((c) => c.toLowerCase().includes(needle));
+        }
+        if (idx >= 0) return this.goToPage(entries[idx][0]);
+      }
       if (typeof anchor.pageIndex === 'number') return this.goToPage(anchor.pageIndex);
       if (anchor.spineHref && this.pageMap?.pages) {
         const hit = this.pageMap.pages.find((p) => p.spineHref === anchor.spineHref);

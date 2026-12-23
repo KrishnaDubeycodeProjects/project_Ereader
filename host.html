@@ -40,19 +40,21 @@
     /* Single-line minimalist studio toolbar */
     header.toolbar {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
-      height: 52px;
-      padding: 0 16px;
+      gap: 6px 10px;
+      min-height: 48px;
+      padding: 6px 12px;
       background: var(--surface);
       border-bottom: 1px solid var(--border);
       flex-shrink: 0;
     }
     .toolbar-cluster {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
-      gap: 8px;
+      gap: 6px;
       min-width: 0;
     }
     .brand {
@@ -492,6 +494,10 @@
     </div>
 
     <div class="toolbar-cluster">
+      <div class="seg-group" aria-label="Reading mode">
+        <button type="button" id="view-original-btn" title="Mode 2: identical fixed pages across every browser">Original Pages</button>
+        <button type="button" id="view-flowing-btn" title="Plan D: live reflowable text with font size, margins, and accessibility">Flowing Text</button>
+      </div>
       <div class="seg-group" aria-label="Page navigation">
         <button id="prev-btn" title="Previous page (Left Arrow)">&larr; Prev</button>
         <span id="page-indicator" class="pill" style="min-width: 74px;">Page 1 / 1</span>
@@ -513,6 +519,33 @@
       </div>
     </div>
   </header>
+
+  <div id="reflow-bar" style="display:none;align-items:center;justify-content:center;flex-wrap:wrap;gap:6px;padding:5px 12px;background:#f8fafc;border-bottom:1px solid var(--border);font-size:12px;">
+    <span style="font-weight:600;color:#1e3a8a;margin-right:4px;">Flowing Text (Plan D)</span>
+    <button type="button" id="font-dec-btn" title="Smaller text (live reflow)">A&minus;</button>
+    <span id="font-pct-label" class="pill" style="min-width:44px;text-align:center;">100%</span>
+    <button type="button" id="font-inc-btn" title="Larger text (live reflow)">A+</button>
+    <select id="reflow-font-select" aria-label="Reflow font family">
+      <option value="author">Publisher Font</option>
+      <option value="serif">Serif</option>
+      <option value="sans">Sans-Serif</option>
+      <option value="mono">Monospace</option>
+      <option value="dyslexic">Dyslexic-Friendly</option>
+    </select>
+    <select id="reflow-margin-select" aria-label="Reflow margins">
+      <option value="">Default Margin</option>
+      <option value="16">Narrow (16px)</option>
+      <option value="32">Normal (32px)</option>
+      <option value="52">Wide (52px)</option>
+    </select>
+    <select id="reflow-theme-select" aria-label="Reflow theme">
+      <option value="light">Light</option>
+      <option value="sepia">Sepia</option>
+      <option value="dark">Dark</option>
+      <option value="high-contrast">High Contrast</option>
+    </select>
+    <button type="button" id="back-original-btn" class="outline" style="margin-left:6px;">&larr; Back to Original Pages</button>
+  </div>
 
   <nav class="mobile-tabs" aria-label="Mobile workspace tabs">
     <button type="button" id="tab-code-btn" class="mobile-tab">HTML Code</button>
@@ -579,6 +612,18 @@
     const tabTocBtn = document.getElementById('tab-toc-btn');
     const selectionPreview = document.getElementById('selection-preview');
     const copySelectionBtn = document.getElementById('copy-selection-btn');
+    const viewOriginalBtn = document.getElementById('view-original-btn');
+    const viewFlowingBtn = document.getElementById('view-flowing-btn');
+    const reflowBar = document.getElementById('reflow-bar');
+    const fontDecBtn = document.getElementById('font-dec-btn');
+    const fontIncBtn = document.getElementById('font-inc-btn');
+    const fontPctLabel = document.getElementById('font-pct-label');
+    const reflowFontSelect = document.getElementById('reflow-font-select');
+    const reflowMarginSelect = document.getElementById('reflow-margin-select');
+    const reflowThemeSelect = document.getElementById('reflow-theme-select');
+    const backOriginalBtn = document.getElementById('back-original-btn');
+    const reflowPrefs = { theme: 'light', fontSizePct: 100, fontFamily: 'author', marginPx: null };
+    let activeBookId = new URLSearchParams(window.location.search).get('book') || null;
 
     function setMobileTab(tab) {
       workspaceEl.setAttribute('data-mobile-tab', tab);
@@ -731,13 +776,29 @@
       };
       if (activeBackend === 'dom' || activeBackend === 'exact') {
         readerOptions.container = domContainer;
-        if (activeBackend === 'exact' && (opts.bookId || urlParams.get('book'))) {
-          readerOptions.bookId = opts.bookId || urlParams.get('book');
+        if (activeBackend === 'dom' && opts.displayPrefs) {
+          readerOptions.displayPrefs = opts.displayPrefs;
+        }
+        if (activeBackend === 'exact') {
+          if (opts.bookId || urlParams.get('book')) readerOptions.bookId = opts.bookId || urlParams.get('book');
+          const vm = urlParams.get('view');
+          if (vm === 'pdf' || vm === 'tiles') readerOptions.viewMode = vm;
         }
       } else {
         readerOptions.canvas = canvas;
       }
       return readerOptions;
+    }
+
+    function syncReadingModeUI() {
+      viewOriginalBtn.classList.toggle('active', backend === 'exact');
+      viewFlowingBtn.classList.toggle('active', backend === 'dom');
+      reflowBar.style.display = backend === 'dom' ? 'flex' : 'none';
+      backendSelect.value = backend;
+      fontPctLabel.textContent = `${reflowPrefs.fontSizePct}%`;
+      reflowFontSelect.value = reflowPrefs.fontFamily;
+      reflowMarginSelect.value = reflowPrefs.marginPx === null ? '' : String(reflowPrefs.marginPx);
+      reflowThemeSelect.value = reflowPrefs.theme;
     }
 
     async function switchBackendInPlace(nextBackend) {
@@ -749,31 +810,35 @@
         window.location.href = nextUrl.href;
         return;
       }
+      if (prevBackend === nextBackend) return;
       const prevMetrics = reader?.getMetrics?.() || {};
       const prevAnchor = typeof reader?.getCurrentAnchor === 'function' ? reader.getCurrentAnchor() : null;
-      const prevBookId = reader?.bookId || urlParams.get('book') || null;
+      const prevBookId = reader?.bookId || activeBookId || urlParams.get('book') || null;
+      if (prevBookId) activeBookId = prevBookId;
       const prevZoom = prevMetrics.zoom ?? currentZoom;
       const prevPaginated = typeof prevMetrics.paginated === 'boolean' ? prevMetrics.paginated : true;
 
       try { reader?.destroy?.(); } catch { /* ignore */ }
       backend = nextBackend;
       applyBackendLayout(backend);
+      syncReadingModeUI();
 
       const nextUrl = new URL(window.location.href);
       nextUrl.searchParams.set('backend', backend);
-      if (prevBookId && backend === 'exact') nextUrl.searchParams.set('book', prevBookId);
+      if (activeBookId) nextUrl.searchParams.set('book', activeBookId);
       window.history.replaceState({}, '', nextUrl.href);
 
       reader = await createEpubReader(buildReaderOptions(backend, {
-        bookId: prevBookId,
-        zoom: backend === 'exact' ? null : prevZoom,
+        bookId: activeBookId,
+        zoom: backend === 'exact' ? null : 1.0,
         paginated: prevPaginated,
+        displayPrefs: backend === 'dom' ? { ...reflowPrefs } : undefined,
       }));
       if (backend === 'dom') {
         let loaded = false;
-        if (prevBookId && prevAnchor?.spineHref) {
+        if (activeBookId && prevAnchor?.spineHref) {
           try {
-            const srcUrl = `/api/books/${encodeURIComponent(prevBookId)}/source/${prevAnchor.spineHref}`;
+            const srcUrl = `/api/books/${encodeURIComponent(activeBookId)}/source/${prevAnchor.spineHref}`;
             const r = await fetch(srcUrl);
             if (r.ok) {
               const html = await r.text();
@@ -788,6 +853,7 @@
         if (!loaded) {
           await loadChapterUrl(chapterSelect.value || './samples/chapter1.xhtml', false);
         }
+        if (typeof reader.setDisplayPrefs === 'function') reader.setDisplayPrefs(reflowPrefs);
         if (prevAnchor && typeof reader.goToAnchor === 'function') {
           await reader.goToAnchor(prevAnchor);
         }
@@ -795,12 +861,14 @@
         reader.goToAnchor(prevAnchor);
       }
       if (typeof reader.setPaginated === 'function') reader.setPaginated(prevPaginated);
-      currentZoom = prevZoom;
+      currentZoom = backend === 'exact' ? (reader?.getMetrics?.().zoom ?? 1.0) : 1.0;
+      syncReadingModeUI();
     }
 
     async function main() {
       sourceEditor.value = STARTER_HTML;
       await ensureDomPurify();
+      syncReadingModeUI();
 
       tabCodeBtn.addEventListener('click', () => setMobileTab('code'));
       tabOutputBtn.addEventListener('click', () => setMobileTab('output'));
@@ -808,6 +876,41 @@
 
       backendSelect.addEventListener('change', async () => {
         await switchBackendInPlace(backendSelect.value);
+      });
+      viewOriginalBtn.addEventListener('click', async () => {
+        await switchBackendInPlace('exact');
+      });
+      viewFlowingBtn.addEventListener('click', async () => {
+        await switchBackendInPlace('dom');
+      });
+      backOriginalBtn.addEventListener('click', async () => {
+        await switchBackendInPlace('exact');
+      });
+      const applyReflow = () => {
+        syncReadingModeUI();
+        if (backend === 'dom' && typeof reader?.setDisplayPrefs === 'function') {
+          reader.setDisplayPrefs({ ...reflowPrefs });
+        }
+      };
+      fontDecBtn.addEventListener('click', () => {
+        reflowPrefs.fontSizePct = Math.max(75, reflowPrefs.fontSizePct - 15);
+        applyReflow();
+      });
+      fontIncBtn.addEventListener('click', () => {
+        reflowPrefs.fontSizePct = Math.min(200, reflowPrefs.fontSizePct + 15);
+        applyReflow();
+      });
+      reflowFontSelect.addEventListener('change', () => {
+        reflowPrefs.fontFamily = reflowFontSelect.value;
+        applyReflow();
+      });
+      reflowMarginSelect.addEventListener('change', () => {
+        reflowPrefs.marginPx = reflowMarginSelect.value ? Number(reflowMarginSelect.value) : null;
+        applyReflow();
+      });
+      reflowThemeSelect.addEventListener('change', () => {
+        reflowPrefs.theme = reflowThemeSelect.value;
+        applyReflow();
       });
 
       reader = await createEpubReader(buildReaderOptions(backend));

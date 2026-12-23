@@ -950,6 +950,7 @@ export function createGatewayServer(options = {}) {
           if (p.tile3x) out.tile3xUrl = sign(`/books/${bookId}/${p.tile3x}`);
           if (p.tile4x) out.tile4xUrl = sign(`/books/${bookId}/${p.tile4x}`);
           if (p.forms) out.formsUrl = sign(`/books/${bookId}/${p.forms}`);
+          if (p.chapterPdf) out.chapterPdfUrl = sign(`/books/${bookId}/${p.chapterPdf}`);
           return out;
         });
         return sendJson(res, 200, {
@@ -1016,7 +1017,27 @@ export function createGatewayServer(options = {}) {
         if (!normRel || containsPrivateSegment(normRel)) return sendTextError(res, 404, 'not_found');
         const stagedRoot = path.resolve(artifactsDir, bookId, 'staged');
         if (!fs.existsSync(stagedRoot)) return sendTextError(res, 404, 'not_found');
-        const candidate = path.resolve(stagedRoot, normRel);
+        let candidate = path.resolve(stagedRoot, normRel);
+        if (!isInsideDir(stagedRoot, candidate) || !fs.existsSync(candidate)) {
+          // Fallback: resolve original OPF/fixture sourceHref via staged-manifest.json
+          const smPath = path.resolve(artifactsDir, bookId, 'staged-manifest.json');
+          if (isInsideDir(artifactsDir, smPath) && fs.existsSync(smPath)) {
+            try {
+              const sm = JSON.parse(fs.readFileSync(smPath, 'utf8'));
+              const ch = (sm.chapters || []).find(
+                (c) => c.sourceHref === normRel || c.source_href === normRel || path.basename(c.sourceHref || '') === path.basename(normRel)
+              );
+              if (ch) {
+                const sf = normalizePosixRel(String(ch.stagedFile || ch.staged_file || '').replace(/^staged\//, ''));
+                if (sf && !containsPrivateSegment(sf)) {
+                  candidate = path.resolve(stagedRoot, sf);
+                }
+              }
+            } catch {
+              // ignore malformed manifest
+            }
+          }
+        }
         if (!isInsideDir(stagedRoot, candidate) || !fs.existsSync(candidate)) {
           return sendTextError(res, 404, 'not_found');
         }
