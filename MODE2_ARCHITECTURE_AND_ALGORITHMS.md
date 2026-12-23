@@ -312,3 +312,45 @@ Because Mode 2 pre-renders pages to static lossless PNG tiles (same core trade-o
 | **Custom WebGL / WebGPU / WebAudio synths inside book HTML** | Do not execute | Separate sandboxed widget/lab app (e.g., O'Reilly labs, Pearson interactive apps) |
 
 > **Bottom line:** Google Play Books, Amazon Kindle, and VitalSource all accept these exact same limits on their *Original Pages / Print Replica / Page-Fidelity* mode — because **every complex static layout tag works identically across every browser**, while **fillable controls, ink, media, TTS, and trusted publisher labs run in controlled layers *above* the frozen page**.
+
+---
+
+## Part IV — Dual-Mode Toggle, Vector `PDF.js`, Smooth Selection, Copy Fix & Deployment Notes (`cb5f38c`)
+
+### 1. Unified Dual-Mode Toggle (`4ba7372`)
+Users can switch in-place (zero page reload) between:
+- **`Original Pages` (Mode 2 / `exact-backend.js`):** fixed pre-paginated typography, optical zoom, `1×–4×` lossless PNG tiles or Vector `PDF.js`, ink, forms, and server grading.
+- **`Flowing Text` (Plan D / `dom-backend.js`):** live text reflow (`A−`/`A+` `75%–200%`, font family, margin, theme) powered by `epub-core` WASM and sandboxed host DOM.
+
+Anchor transfer uses `page-map.json` (`sectionId` → `spineHref` → `quote` fuzzy match via `mode2_find_best_anchor`), with `/api/books/:id/source/:spineHref` falling back to `staged-manifest.json` (`sourceHref` → `stagedFile`, strictly confined inside `staged/`). `header.toolbar` uses `flex-wrap: wrap` so controls never overlap at `1280px`.
+
+### 2. Per-Chapter Vector `PDF.js` Viewer (`4ba7372`)
+- `mode2-poc/worker/render-book.mjs` captures **per-chapter Tagged Vector PDFs** (`chapters/ch_00.pdf`, `chapters/ch_01.pdf`, …) via CDP `Page.printToPDF` with `generateTaggedPDF: true`, emitting `chapterPdf` and `chapterPdfPage` on every manifest page (while retaining `book.tagged.pdf` for chapter 1 compatibility).
+- `mode2-poc/gateway/server.mjs` signs `chapterPdfUrl` per page.
+- `sdk/backends/exact-backend.js` enables `enablePdfPreview: true` by default (with `?view=pdf|tiles` URL forwarding in `host.html`), caches per-URL PDF documents in `this._pdfDocs`, mounts `.exact-pdf-canvas` **inside** `.exact-page-box` under the annotation/ink/form/watermark overlays, applies theme filters, and scales at physical DPR capped at `4.0` (within the iOS `16,777,216 px` canvas limit).
+- **Known caveat:** Blink's print pagination (`Page.printToPDF`) can drift slightly relative to CSS multi-column `text.json` overlay boxes on reflowable chapters (single-page FXL is 1:1). Switching Vector mode to PDF-authoritative `TextLayer` extraction removes that drift.
+
+### 3. Smooth Continuous Per-Line Text Selection (`7f9601b`)
+- **Problem:** Previously `_getSelectionRectsPage()` emitted one `<div>` per word/fragment, producing inter-word white gaps, darker double-opacity overlap seams, and `1px` white leading hairlines — and `pointermove` rebuilt the entire selection layer on every pixel move.
+- **Fix (`sdk/backends/exact-backend.js`):**
+  - Groups selected word/cluster rects by visual line and merges contiguous words into **one continuous horizontal bar per line** (splitting only across wide column gutters `> max(36, lineH * 3.2)`).
+  - Snaps vertically adjacent line bars in the same column to their midpoint (eliminating both overlap seams and `1px` leading hairlines).
+  - Throttles drag updates via `requestAnimationFrame` with an unchanged `{ wi, ci }` focus guard.
+  - Verified visually on `idpf-sous-le-vent-fxl` (`JOE G. PINELLI` paragraph: `6` continuous bars, zero gaps/seams) and `tests/final-mode2-suite.mjs` (`SEL-01 & CPY-04`: `rects=1, copied=23 chars`).
+
+### 4. Word Duplication Fix on Copy (`cb5f38c`)
+- **Root cause:** On kerned, small-caps, or custom-font text (`idpf-sous-le-vent-fxl`), `range.getClientRects()` returns multiple rects per word on the same visual line. `render-book.mjs` pushed the **full `wordText` once per rect**, inflating `idpf-sous-le-vent-fxl` page 5 from **`117` real words to `609` entries** (`12,809` extracted chars vs **`2,018` real chars**) and blowing past the 10% copy quota (`1,680` duplicated chars for a `397`-char bio).
+- **Fixes:**
+  1. `mode2-poc/worker/render-book.mjs` merges same-line `getClientRects()` boxes into **one word entry per line** with all grapheme clusters intact.
+  2. `sdk/backends/exact-backend.js` adds a defensive consecutive `(t, u16)` deduplication check in `_syncSelectionText()` for older rendered artifacts.
+  3. `keydown` `Ctrl+C` no longer calls `e.preventDefault()`, letting the browser's synchronous `copy` event write `e.clipboardData.setData('text/plain', text)` directly (with an async `copySelection()` fallback only if `copy` does not fire).
+- **Verified:** Re-rendered `idpf-sous-le-vent-fxl` (`12,809` → **`2,018` chars**, page 5 `609` → **`117` words**), copied `152` clean accented French chars (`Copied 152 chars (49 left)`), and passed **`24/24`** Chromium tests.
+- **Copy quota note:** `server.mjs` enforces a 10% DRM copy quota (`Math.max(50, Math.floor(totalChars * 0.1))`). On short POC samples like `idpf-sous-le-vent-fxl` (`2,018` chars), the cap is `201` chars — selecting all `397` chars of the bio is intentionally blocked with `Copy blocked (quota: 201 left, need 397)`.
+
+### 5. Local vs. Vercel Hosting Boundary
+- `vercel.json` deploys `.` as a **static site only** (`outputDirectory: "."`, `/` → `/host.html`, skipping `npm install`).
+- **`/` (`Blitz WASM`)** and **`/?backend=dom` (`Plan D`)** run fully client-side on Vercel (`pkg/pro_bg.wasm` and `pkg/dom/epub_dom_bg.wasm` are tracked in git).
+- **`/?backend=exact` (`Mode 2`)** requires a live backend (`mode2-poc/gateway/server.mjs`), rendered book artifacts (`mode2-poc/artifacts/` is gitignored), and `perfect-freehand` / `pdfjs-dist` (`mode2-poc/node_modules/` is gitignored). To host Mode 2 publicly, either deploy `server.mjs` + artifacts to a Node/Docker host (Render/Railway/Fly.io), split Vercel frontend + proxied backend, or vendor dependencies with a static read-only demo fallback.
+
+### 6. Local Corpus Snapshot (Uncommitted Rendered Artifacts)
+Locally `mode2-poc/artifacts/` now indexes **22 books** (all with per-chapter Vector PDFs + `1×–4×` PNG tiles): the 15 baseline books plus 7 additional W3C/IDPF multi-layout multi-page books (`idpf-cole-voyage-fxl` 6p, `idpf-sous-le-vent-fxl` 6p, `idpf-childrens-lit` 7p, `idpf-kusamakura-jp-vert` 3p vertical Japanese CJK, `idpf-mymedia-av` 6p, `idpf-quiz-bindings` 4p, `idpf-vertical-manga` 6p), with `idpf-moby-dick` (9p), `idpf-linear-algebra-mathml` (8p), `idpf-page-blanche-fxl` (6p), and `idpf-haruko-fxl-manga` (6p) re-staged at higher page counts.
