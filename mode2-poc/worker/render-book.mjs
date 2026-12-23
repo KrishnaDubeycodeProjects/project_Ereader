@@ -11,8 +11,10 @@ import { chromium } from 'playwright';
  * to emit deterministic:
  *   - book-manifest.json
  *   - page-map.json (bridge to Mode 1 Plan D via spineHref / sectionId / printLabel)
- *   - pages/0001.1x.webp, pages/0001.2x.webp, pages/0001.thumb.webp
- *   - pages/0001.text.json (normalized [0..1] word/line boxes + alt text)
+ *   - search-index.json (server-only normalized word index; never referenced in client manifest)
+ *   - pages/0001.1x.png, pages/0001.2x.png, pages/0001.thumb.webp
+ *   - pages/0001.text.json (v2 page-px word/line boxes + Intl.Segmenter grapheme clusters, no fullText)
+ *   - pages/0001.forms.json (normalized [0..1] interactive controls + links)
  *   - book.tagged.pdf (CDP Page.printToPDF with generateTaggedPDF: true)
  */
 
@@ -32,6 +34,18 @@ const MIME = {
   '.otf': 'font/otf',
   '.xml': 'application/xml',
   '.json': 'application/json',
+  '.mp3': 'audio/mpeg',
+  '.m4a': 'audio/mp4',
+  '.ogg': 'audio/ogg',
+  '.opus': 'audio/ogg; codecs=opus',
+  '.wav': 'audio/wav',
+  '.flac': 'audio/flac',
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  '.webm': 'video/webm',
+  '.ogv': 'video/ogg',
+  '.vtt': 'text/vtt; charset=utf-8',
+  '.smil': 'application/smil+xml',
 };
 
 function parseArgs(argv) {
@@ -102,26 +116,30 @@ async function main() {
   const { server, baseUrl } = await startAirGapServer(bookDir);
 
   const executablePath = findHeadlessShell();
+  const chromiumArgs = [
+    '--force-device-scale-factor=1',
+    '--disable-lcd-text',
+    '--font-render-hinting=slight',
+    '--disable-background-networking',
+    '--disable-component-update',
+    '--no-first-run',
+  ];
   const t0 = performance.now();
   const browser = await chromium.launch({
     headless: true,
     executablePath,
-    args: [
-      '--force-device-scale-factor=1',
-      '--disable-lcd-text',
-      '--font-render-hinting=slight',
-      '--disable-background-networking',
-      '--disable-component-update',
-      '--no-first-run',
-    ],
+    args: chromiumArgs,
   });
 
   const manifestPages = [];
   const pageMap = [];
+  const searchIndexPages = [];
+  const warnings = [];
   const pdfChunks = [];
   let globalPageIndex = 0;
   let totalChars = 0;
   let blockedRemoteCount = 0;
+  let firstChapterDir = '';
 
   try {
     const context = await browser.newContext({
@@ -179,9 +197,23 @@ async function main() {
         ({ w, h, isFxl, maxPages, chDir }) => {
           const doc = document;
           const body = doc.body;
-          if (!body) return { pageCount: 1, wordsByPage: [[]], figuresByPage: [[]], sectionsByPage: [[]], fullTexts: [''] };
+          if (!body) {
+            return {
+              w,
+              h,
+              isFxl,
+              chDir,
+              origDir: chDir || 'ltr',
+              scrollW: w,
+              maxPages,
+            };
+          }
 
-          // Ensure CSS multi-column paging matches exact viewport dimensions for deterministic slicing
+          const origDir = getComputedStyle(body).direction || chDir || 'ltr';
+
+          // Ensure CSS multi-column paging matches exact viewport dimensions for deterministic slicing.
+          // Force #prepag-root, body, and html to LTR so multi-column always lays columns left-to-right,
+          // while #prepag-inner preserves origDir (e.g. RTL for Arabic/Hebrew) inside each column!
           if (!isFxl) {
             const st = doc.createElement('style');
             st.id = 'prepag-col-mode';
@@ -193,6 +225,7 @@ async function main() {
                 height: ${h}px !important;
                 overflow: hidden !important;
                 background: #fcfaf5 !important;
+                direction: ltr !important;
               }
               #prepag-root {
                 box-sizing: border-box !important;
@@ -203,6 +236,10 @@ async function main() {
                 column-gap: 60px !important;
                 column-fill: auto !important;
                 overflow: hidden !important;
+                direction: ltr !important;
+              }
+              #prepag-inner {
+                direction: ${origDir} !important;
               }
               h1, h2, h3, h4, h5, h6 { break-after: avoid; page-break-after: avoid; }
               p, li { widows: 2; orphans: 2; }
@@ -214,8 +251,13 @@ async function main() {
             doc.head.appendChild(st);
             const wrap = doc.createElement('div');
             wrap.id = 'prepag-root';
-            while (body.firstChild) wrap.appendChild(body.firstChild);
+            const inner = doc.createElement('div');
+            inner.id = 'prepag-inner';
+            inner.dir = origDir;
+            while (body.firstChild) inner.appendChild(body.firstChild);
+            wrap.appendChild(inner);
             body.appendChild(wrap);
+            wrap.dir = body.dir = doc.documentElement.dir = 'ltr';
           }
 
           return {
@@ -223,12 +265,15 @@ async function main() {
             h,
             isFxl,
             chDir,
+            origDir,
             scrollW: isFxl ? w : (doc.getElementById('prepag-root')?.scrollWidth || w),
             maxPages,
           };
         },
         { w: width, h: height, isFxl, maxPages: maxPagesPerChapter, chDir: ch.dir || 'ltr' },
       );
+
+      if (!firstChapterDir && layout.origDir) firstChapterDir = layout.origDir;
 
       // Await fonts inside the air-gapped page (zero EPUB scripts survive sanitization)
       await page.evaluate(async () => {
@@ -238,11 +283,113 @@ async function main() {
       });
 
       const extractResult = await page.evaluate(
-        ({ w, h, isFxl, maxPages }) => {
+        ({ w, h, isFxl, maxPages, origDir }) => {
           const root = isFxl ? document.body : document.getElementById('prepag-root');
+          if (!root) return { pageCount: 0, pages: [] };
           const totalW = isFxl ? w : Math.max(w, root.scrollWidth);
           const pageCount = isFxl ? 1 : Math.min(maxPages, Math.max(1, Math.round(totalW / w)));
           const stride = w;
+
+          const round1 = (v) => Math.round(v * 10) / 10;
+          const norm5 = (v) => +v.toFixed(5);
+          const segmenterCache = new Map();
+          const getSegmenter = (lang) => {
+            const key = lang || '';
+            if (segmenterCache.has(key)) return segmenterCache.get(key);
+            let seg;
+            try {
+              seg = new Intl.Segmenter(lang || undefined, { granularity: 'grapheme' });
+            } catch {
+              seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+            }
+            segmenterCache.set(key, seg);
+            return seg;
+          };
+
+          const buildClustersForRect = (rawClusters, r, pxStart, isWordRtl, rectCount) => {
+            const n = rawClusters.length;
+            if (n === 0) return [];
+            const midY = r.top + r.height * 0.5;
+            const tolY = Math.max(2, r.height * 0.6);
+            const matchedIdx = [];
+            const measured = new Array(n).fill(null);
+
+            for (let i = 0; i < n; i++) {
+              const matching = rawClusters[i].rects.filter((cr) => {
+                const cy = cr.top + cr.height * 0.5;
+                return Math.abs(cy - midY) <= tolY && cr.right >= r.left - 1 && cr.left <= r.left + r.width + 1;
+              });
+              if (matching.length > 0) {
+                const minL = Math.min(...matching.map((c) => c.left));
+                const maxR = Math.max(...matching.map((c) => c.right));
+                const x = Math.max(r.left, minL);
+                const cw = Math.max(0.1, Math.min(r.left + r.width, maxR) - x);
+                measured[i] = { x, w: cw };
+                matchedIdx.push(i);
+              }
+            }
+
+            if (matchedIdx.length === 0) {
+              const step = r.width / n;
+              return rawClusters.map((c, i) => {
+                const x = isWordRtl ? r.left + r.width - (i + 1) * step : r.left + i * step;
+                return [c.offset, round1(x - pxStart), round1(step)];
+              });
+            }
+
+            // If a word broke across multiple lines, emit only clusters belonging to this line fragment
+            if (rectCount > 1 && matchedIdx.length < n) {
+              return matchedIdx.map((i) => [
+                rawClusters[i].offset,
+                round1(measured[i].x - pxStart),
+                round1(measured[i].w),
+              ]);
+            }
+
+            // Fill missing rects (e.g. joined Arabic ligatures) evenly between neighbors so no cluster is dropped
+            let i = 0;
+            while (i < n) {
+              if (measured[i] !== null) {
+                i++;
+                continue;
+              }
+              let j = i;
+              while (j < n && measured[j] === null) j++;
+              const count = j - i;
+              const prev = i > 0 ? measured[i - 1] : null;
+              const next = j < n ? measured[j] : null;
+              if (!isWordRtl) {
+                let spanStart = prev ? prev.x + prev.w : r.left;
+                let spanEnd = next ? next.x : r.left + r.width;
+                if (spanEnd <= spanStart) {
+                  spanStart = r.left + (i / n) * r.width;
+                  spanEnd = r.left + (j / n) * r.width;
+                }
+                const step = Math.max(0.1, (spanEnd - spanStart) / count);
+                for (let k = 0; k < count; k++) {
+                  measured[i + k] = { x: spanStart + k * step, w: step };
+                }
+              } else {
+                let spanEnd = prev ? prev.x : r.left + r.width;
+                let spanStart = next ? next.x + next.w : r.left;
+                if (spanEnd <= spanStart) {
+                  spanEnd = r.left + r.width - (i / n) * r.width;
+                  spanStart = r.left + r.width - (j / n) * r.width;
+                }
+                const step = Math.max(0.1, (spanEnd - spanStart) / count);
+                for (let k = 0; k < count; k++) {
+                  measured[i + k] = { x: spanEnd - (k + 1) * step, w: step };
+                }
+              }
+              i = j;
+            }
+
+            return rawClusters.map((c, idx) => [
+              c.offset,
+              round1(measured[idx].x - pxStart),
+              round1(measured[idx].w),
+            ]);
+          };
 
           // Collect figures/alt text for EAA preservation
           const figures = Array.from(root.querySelectorAll('img, svg')).map((el, i) => {
@@ -258,8 +405,13 @@ async function main() {
             };
           });
 
-          // Collect heading/section anchors for Mode 1 <-> Mode 2 page-map
-          const headings = Array.from(root.querySelectorAll('h1, h2, h3, h4, section[id], [id]')).slice(0, 200).map((el) => {
+          // Prefer semantic heading/section anchors before generic [id] (prevents <span id="emoji"> hijacking sectionId)
+          const excludedSectionIds = new Set(['prepag-root', 'prepag-inner']);
+          const inlineSkipTags = new Set([
+            'SPAN', 'CODE', 'KBD', 'EM', 'STRONG', 'B', 'I', 'SUP', 'SUB',
+            'IMG', 'SVG', 'INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'CANVAS',
+          ]);
+          const mapAnchor = (el) => {
             const r = el.getBoundingClientRect();
             return {
               id: el.id || '',
@@ -267,24 +419,193 @@ async function main() {
               text: (el.textContent || '').trim().slice(0, 80),
               left: r.left,
             };
-          });
+          };
+          const semanticHeadings = Array.from(
+            root.querySelectorAll('h1, h2, h3, h4, section[id], article[id]'),
+          ).slice(0, 200).map(mapAnchor);
+          const genericIds = Array.from(root.querySelectorAll('[id]'))
+            .filter((el) => !excludedSectionIds.has(el.id) && !inlineSkipTags.has(el.tagName.toUpperCase()))
+            .slice(0, 200)
+            .map(mapAnchor);
 
-          // Extract word-level bounding boxes via Range.getClientRects() (preserving Devanagari/Arabic grapheme clusters!)
+          // Collect label[for] text map for interactive form accessibility
+          const labelMap = new Map();
+          for (const lbl of document.querySelectorAll('label[for]')) {
+            const targetId = lbl.getAttribute('for');
+            if (targetId) {
+              const txt = (lbl.textContent || '').replace(/\s+/g, ' ').trim();
+              if (txt) labelMap.set(targetId, txt);
+            }
+          }
+
+          // Collect interactive controls & links for forms.json BEFORE injecting mask stylesheet
+          const formSelector = 'input, textarea, select, button, [contenteditable="true"], [contenteditable=""], details, audio, video, canvas, a[href]';
+          const interactiveEls = Array.from(root.querySelectorAll(formSelector));
+          const rawFields = [];
+          const rawLinks = [];
+          let fieldSeq = 0;
+          let linkSeq = 0;
+
+          for (const el of interactiveEls) {
+            const tag = el.tagName.toUpperCase();
+            const cs = getComputedStyle(el);
+            if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+            const r = el.getBoundingClientRect();
+            if (r.width <= 0.5 || r.height <= 0.5) continue;
+
+            if (tag === 'A' && el.hasAttribute('href')) {
+              linkSeq++;
+              rawLinks.push({
+                id: `link-${linkSeq}`,
+                domId: el.id || '',
+                href: el.getAttribute('href') || '',
+                text: (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 120),
+                left: r.left,
+                top: r.top,
+                width: r.width,
+                height: r.height,
+              });
+              continue;
+            }
+
+            // Skip nested contenteditable descendants whose ancestor is already extracted as richtext
+            const isEditable = el.getAttribute('contenteditable') === 'true' || el.getAttribute('contenteditable') === '';
+            if (isEditable && el.parentElement?.closest('[contenteditable="true"], [contenteditable=""]')) continue;
+
+            const baseLabel = (el.id && labelMap.get(el.id)) || el.getAttribute('aria-label') || '';
+            const base = {
+              id: `f-${++fieldSeq}`,
+              domId: el.id || '',
+              label: baseLabel,
+              left: r.left,
+              top: r.top,
+              width: r.width,
+              height: r.height,
+            };
+
+            if (tag === 'INPUT') {
+              const type = (el.getAttribute('type') || 'text').toLowerCase();
+              if (type === 'hidden') continue;
+              const entry = {
+                ...base,
+                kind: 'input',
+                type,
+                name: el.getAttribute('name') || '',
+                placeholder: el.getAttribute('placeholder') || '',
+                defaultValue: el.getAttribute('value') ?? el.defaultValue ?? '',
+                checked: Boolean(el.checked),
+              };
+              const minAttr = el.getAttribute('min');
+              const maxAttr = el.getAttribute('max');
+              const stepAttr = el.getAttribute('step');
+              if (minAttr !== null) entry.min = minAttr;
+              if (maxAttr !== null) entry.max = maxAttr;
+              if (stepAttr !== null) entry.step = stepAttr;
+              rawFields.push(entry);
+            } else if (tag === 'TEXTAREA') {
+              rawFields.push({
+                ...base,
+                kind: 'textarea',
+                name: el.getAttribute('name') || '',
+                placeholder: el.getAttribute('placeholder') || '',
+                defaultValue: el.defaultValue ?? el.textContent ?? '',
+              });
+            } else if (tag === 'SELECT') {
+              const options = Array.from(el.querySelectorAll('option')).map((opt) => ({
+                value: opt.value,
+                label: (opt.label || opt.textContent || '').trim(),
+                selected: Boolean(opt.selected || opt.hasAttribute('selected')),
+                group: opt.parentElement?.tagName.toUpperCase() === 'OPTGROUP'
+                  ? (opt.parentElement.getAttribute('label') || '')
+                  : '',
+              }));
+              rawFields.push({
+                ...base,
+                kind: 'select',
+                name: el.getAttribute('name') || '',
+                options,
+              });
+            } else if (tag === 'BUTTON') {
+              rawFields.push({
+                ...base,
+                kind: 'button',
+                type: (el.getAttribute('type') || 'button').toLowerCase(),
+                name: el.getAttribute('name') || '',
+                label: baseLabel || (el.textContent || '').replace(/\s+/g, ' ').trim(),
+              });
+            } else if (tag === 'DETAILS') {
+              const sumEl = el.querySelector(':scope > summary');
+              const summaryText = (sumEl?.textContent || '').replace(/\s+/g, ' ').trim();
+              const bodyParts = [];
+              for (const child of el.childNodes) {
+                if (child === sumEl) continue;
+                const txt = (child.textContent || '').replace(/\s+/g, ' ').trim();
+                if (txt) bodyParts.push(txt);
+              }
+              rawFields.push({
+                ...base,
+                kind: 'disclosure',
+                label: baseLabel || summaryText,
+                summaryText,
+                bodyText: bodyParts.join(' '),
+                open: Boolean(el.open || el.hasAttribute('open')),
+              });
+            } else if (tag === 'CANVAS') {
+              rawFields.push({
+                ...base,
+                kind: 'canvas-pad',
+                canvasWidth: el.width,
+                canvasHeight: el.height,
+              });
+            } else if (tag === 'AUDIO' || tag === 'VIDEO') {
+              rawFields.push({
+                ...base,
+                kind: 'media',
+                mediaType: tag.toLowerCase(),
+                src: el.getAttribute('src') || el.querySelector('source')?.getAttribute('src') || '',
+                controls: el.hasAttribute('controls'),
+              });
+            } else if (isEditable) {
+              rawFields.push({
+                ...base,
+                kind: 'richtext',
+                defaultValue: (el.innerText || el.textContent || '').trim(),
+              });
+            }
+          }
+
+          // Extract word-level bounding boxes + Intl.Segmenter grapheme clusters
+          const skipTextTags = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'OPTION', 'OPTGROUP']);
+          const blockSelector = 'p,h1,h2,h3,h4,h5,h6,li,td,th,dt,dd,blockquote,pre,figcaption,caption,summary,label,div,section,article,fieldset,legend';
+          const blockIds = new WeakMap();
+          let nextBlockId = 1;
+          const getBlockId = (el) => {
+            const blk = el?.closest?.(blockSelector) || root;
+            if (!blockIds.has(blk)) blockIds.set(blk, nextBlockId++);
+            return blockIds.get(blk);
+          };
+
           const words = [];
           const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
           const range = document.createRange();
+          const cRange = document.createRange();
           let node;
           let nodeOrd = 0;
-          const isRtl = (getComputedStyle(root).direction || 'ltr') === 'rtl';
 
           while ((node = walker.nextNode())) {
             const text = node.nodeValue || '';
             if (!text.trim()) continue;
-            nodeOrd++;
             const parentEl = node.parentElement;
-            const role = parentEl ? parentEl.tagName.toUpperCase() : 'P';
-            const dir = parentEl ? getComputedStyle(parentEl).direction : (isRtl ? 'rtl' : 'ltr');
-            const lang = parentEl?.closest('[lang]')?.getAttribute('lang') || document.documentElement.lang || '';
+            if (!parentEl || skipTextTags.has(parentEl.tagName.toUpperCase())) continue;
+            const parentStyle = getComputedStyle(parentEl);
+            if (parentStyle.display === 'none' || parentStyle.visibility === 'hidden') continue;
+
+            nodeOrd++;
+            const role = parentEl.tagName.toUpperCase();
+            const dir = parentStyle.direction || origDir;
+            const lang = parentEl.closest('[lang]')?.getAttribute('lang') || document.documentElement.lang || '';
+            const blockId = getBlockId(parentEl);
+            const seg = getSegmenter(lang);
 
             // Split on whitespace only — NEVER break Devanagari matras/conjuncts or emoji ZWJ sequences!
             const re = /\S+/g;
@@ -292,48 +613,161 @@ async function main() {
             while ((m = re.exec(text)) !== null) {
               const start = m.index;
               const end = start + m[0].length;
+              const wordText = m[0];
+              const spInNode = end < text.length && /\s/.test(text[end]) ? 1 : 0;
+
               range.setStart(node, start);
               range.setEnd(node, end);
               const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0.2 && r.height > 0.2);
-              for (const r of rects) {
+              if (rects.length === 0) continue;
+
+              const rawClusters = [];
+              for (const part of seg.segment(wordText)) {
+                const cStart = start + part.index;
+                const cEnd = cStart + part.segment.length;
+                cRange.setStart(node, cStart);
+                cRange.setEnd(node, cEnd);
+                const cRects = Array.from(cRange.getClientRects())
+                  .filter((cr) => cr.width > 0.05 && cr.height > 0.05)
+                  .map((cr) => ({
+                    left: cr.left,
+                    top: cr.top,
+                    width: cr.width,
+                    height: cr.height,
+                    right: cr.left + cr.width,
+                  }));
+                rawClusters.push({ offset: part.index, rects: cRects });
+              }
+
+              for (let ri = 0; ri < rects.length; ri++) {
+                const r = rects[ri];
                 words.push({
                   left: r.left,
                   top: r.top,
                   width: r.width,
                   height: r.height,
-                  text: m[0],
+                  text: wordText,
                   u16Start: start,
                   u16End: end,
                   nodeId: nodeOrd,
+                  blockId,
                   role,
                   dir,
                   lang,
+                  spInNode: ri === rects.length - 1 ? spInNode : 0,
+                  rawClusters,
+                  rectCount: rects.length,
                 });
               }
             }
           }
 
-          // Bucket words & figures into exact page columns (filtering empty phantom trailing columns!)
+          // Bucket words, figures, forms, and links into exact page columns
           const pages = [];
           for (let p = 0; p < pageCount; p++) {
             const pxStart = p * stride;
             const pxEnd = pxStart + w;
-            const pWords = [];
+            const rawPageWords = [];
             for (const wd of words) {
               const cx = wd.left + wd.width * 0.5;
               if (cx >= pxStart && cx < pxEnd) {
-                pWords.push([
-                  +((wd.left - pxStart) / w).toFixed(5),
-                  +(wd.top / h).toFixed(5),
-                  +(wd.width / w).toFixed(5),
-                  +(wd.height / h).toFixed(5),
-                  wd.text,
-                  wd.u16Start,
-                  wd.u16End,
-                  wd.nodeId,
-                ]);
+                rawPageWords.push(wd);
               }
             }
+
+            // Group words into visual lines sorted top-to-bottom within same block/dir
+            const lineBuckets = [];
+            for (const wd of rawPageWords) {
+              const cy = wd.top + wd.height * 0.5;
+              let best = null;
+              let bestDist = Infinity;
+              for (const lb of lineBuckets) {
+                if (lb.blockId !== wd.blockId || lb.dir !== wd.dir) continue;
+                const tol = Math.max(4, Math.min(lb.avgH, wd.height) * 0.6);
+                const dist = Math.abs(cy - lb.avgY);
+                if (dist <= tol && dist < bestDist) {
+                  best = lb;
+                  bestDist = dist;
+                }
+              }
+              if (best) {
+                const k = best.items.length;
+                best.avgY = (best.avgY * k + cy) / (k + 1);
+                best.avgH = (best.avgH * k + wd.height) / (k + 1);
+                best.minTop = Math.min(best.minTop, wd.top);
+                best.minLeft = Math.min(best.minLeft, wd.left);
+                best.items.push(wd);
+              } else {
+                lineBuckets.push({
+                  blockId: wd.blockId,
+                  dir: wd.dir,
+                  avgY: cy,
+                  avgH: wd.height,
+                  minTop: wd.top,
+                  minLeft: wd.left,
+                  items: [wd],
+                });
+              }
+            }
+
+            lineBuckets.sort((a, b) => {
+              if (Math.abs(a.minTop - b.minTop) > 4) return a.minTop - b.minTop;
+              return a.minLeft - b.minLeft;
+            });
+
+            const pLines = [];
+            const pWords = [];
+            const pSearchWords = [];
+            let charCount = 0;
+
+            for (let li = 0; li < lineBuckets.length; li++) {
+              const lb = lineBuckets[li];
+              const isLineRtl = lb.dir === 'rtl';
+              lb.items.sort((a, b) => (isLineRtl ? (b.left + b.width) - (a.left + a.width) : a.left - b.left));
+
+              const startIdx = pWords.length;
+              for (let wi = 0; wi < lb.items.length; wi++) {
+                const wd = lb.items[wi];
+                const nextWd = wi + 1 < lb.items.length ? lb.items[wi + 1] : null;
+                let sp = wd.spInNode ? 1 : 0;
+                if (!sp && nextWd && nextWd.nodeId !== wd.nodeId) {
+                  const gap = isLineRtl
+                    ? wd.left - (nextWd.left + nextWd.width)
+                    : nextWd.left - (wd.left + wd.width);
+                  if (gap > 1.5) sp = 1;
+                }
+
+                const localX = wd.left - pxStart;
+                const clusters = buildClustersForRect(
+                  wd.rawClusters,
+                  wd,
+                  pxStart,
+                  wd.dir === 'rtl',
+                  wd.rectCount,
+                );
+
+                pWords.push({
+                  t: wd.text,
+                  u16: [wd.u16Start, wd.u16End],
+                  r: [round1(localX), round1(wd.top), round1(wd.width), round1(wd.height)],
+                  lang: wd.lang,
+                  sp,
+                  clusters,
+                });
+
+                pSearchWords.push({
+                  t: wd.text,
+                  r: [norm5(localX / w), norm5(wd.top / h), norm5(wd.width / w), norm5(wd.height / h)],
+                  l: wd.lang,
+                  sp,
+                });
+
+                charCount += wd.text.length + (sp ? 1 : 0);
+              }
+              const endIdx = pWords.length;
+              pLines.push({ id: li, dir: lb.dir, words: [startIdx, endIdx] });
+            }
+
             const pFigs = [];
             for (const fg of figures) {
               const cx = fg.left + fg.width * 0.5;
@@ -350,58 +784,150 @@ async function main() {
                 });
               }
             }
-            const pHeads = headings.filter((hd) => hd.left >= pxStart && hd.left < pxEnd && hd.id);
-            const fullText = pWords.map((w) => w[4]).join(' ');
+
+            const pFields = [];
+            for (const f of rawFields) {
+              const cx = f.left + f.width * 0.5;
+              if (cx >= pxStart && cx < pxEnd) {
+                const { left, top, width: fw, height: fh, ...rest } = f;
+                pFields.push({
+                  ...rest,
+                  bbox: [norm5((left - pxStart) / w), norm5(top / h), norm5(fw / w), norm5(fh / h)],
+                });
+              }
+            }
+
+            const pLinks = [];
+            for (const lk of rawLinks) {
+              const cx = lk.left + lk.width * 0.5;
+              if (cx >= pxStart && cx < pxEnd) {
+                const { left, top, width: lw, height: lh, ...rest } = lk;
+                pLinks.push({
+                  ...rest,
+                  bbox: [norm5((left - pxStart) / w), norm5(top / h), norm5(lw / w), norm5(lh / h)],
+                });
+              }
+            }
+
+            const pSemanticHeads = semanticHeadings.filter((hd) => hd.left >= pxStart && hd.left < pxEnd && hd.id);
+            const pGenericHeads = genericIds.filter((hd) => hd.left >= pxStart && hd.left < pxEnd && hd.id);
+            const pHeads = pSemanticHeads.length ? pSemanticHeads : pGenericHeads;
+
             // Skip phantom blank trailing column in multi-column reflowable layouts
-            if (!isFxl && p > 0 && pWords.length === 0 && pFigs.length === 0) continue;
+            if (!isFxl && p > 0 && pWords.length === 0 && pFigs.length === 0 && pFields.length === 0) continue;
+
             pages.push({
               localPage: p,
-              fullText,
-              dir: isRtl ? 'rtl' : 'ltr',
+              dir: origDir,
+              lines: pLines,
               words: pWords,
+              searchWords: pSearchWords,
+              charCount,
               figures: pFigs,
+              fields: pFields,
+              links: pLinks,
               sectionId: pHeads[0]?.id || '',
             });
           }
 
           return { pageCount: pages.length, pages };
         },
-        { w: width, h: height, isFxl, maxPages: maxPagesPerChapter },
+        { w: width, h: height, isFxl, maxPages: maxPagesPerChapter, origDir: layout.origDir },
       );
 
-      // Capture pixel-exact WebP 1x, 2x, and thumbnail for each page!
+      // Capture lossless PNG 1x/2x tiles + compact WebP thumbnail for each page
       for (const pData of extractResult.pages) {
         globalPageIndex++;
         const idStr = String(globalPageIndex).padStart(4, '0');
         const scrollX = isFxl ? 0 : pData.localPage * width;
 
-        if (!isFxl) {
-          await page.evaluate((sx) => {
-            const root = document.getElementById('prepag-root');
-            if (root) root.scrollLeft = sx;
-          }, scrollX);
-        }
+        // Scroll to column and transiently mask native interactive controls so live overlays never double-render
+        await page.evaluate(
+          ({ sx, fxl }) => {
+            if (!fxl) {
+              const root = document.getElementById('prepag-root');
+              if (root) root.scrollLeft = sx;
+            }
+            if (!document.getElementById('prepag-mask-widgets')) {
+              const mask = document.createElement('style');
+              mask.id = 'prepag-mask-widgets';
+              mask.textContent = 'input,textarea,select,button,[contenteditable],audio,video,canvas{visibility:hidden!important}';
+              document.head.appendChild(mask);
+            }
+          },
+          { sx: scrollX, fxl: isFxl },
+        );
 
         // Freeze JS before raster capture
         await cdp.send('Emulation.setScriptExecutionDisabled', { value: true });
 
-        // 1x WebP
+        // 1x lossless PNG
         await cdp.send('Emulation.setDeviceMetricsOverride', {
           width, height, deviceScaleFactor: 1, mobile: false,
         });
-        const shot1x = await cdp.send('Page.captureScreenshot', { format: 'webp', quality: 82 });
+        const shot1x = await cdp.send('Page.captureScreenshot', { format: 'png' });
         const buf1x = Buffer.from(shot1x.data, 'base64');
-        fs.writeFileSync(path.join(pagesDir, `${idStr}.1x.webp`), buf1x);
+        fs.writeFileSync(path.join(pagesDir, `${idStr}.1x.png`), buf1x);
 
-        // 2x HiDPI WebP
-        await cdp.send('Emulation.setDeviceMetricsOverride', {
-          width, height, deviceScaleFactor: 2, mobile: false,
-        });
-        const shot2x = await cdp.send('Page.captureScreenshot', { format: 'webp', quality: 82 });
-        const buf2x = Buffer.from(shot2x.data, 'base64');
-        fs.writeFileSync(path.join(pagesDir, `${idStr}.2x.webp`), buf2x);
+        // 2x HiDPI lossless PNG (with graceful OOM fallback to 1x)
+        let buf2x = buf1x;
+        let fallback2x = false;
+        try {
+          await cdp.send('Emulation.setDeviceMetricsOverride', {
+            width, height, deviceScaleFactor: 2, mobile: false,
+          });
+          const shot2x = await cdp.send('Page.captureScreenshot', { format: 'png' });
+          buf2x = Buffer.from(shot2x.data, 'base64');
+        } catch (err) {
+          fallback2x = true;
+          buf2x = buf1x;
+          const msg = `page ${idStr}: 2x PNG capture failed (${err?.message || err}); fell back to 1x`;
+          warnings.push(msg);
+          console.warn(`[MODE2 WARN] ${msg}`);
+        }
+        fs.writeFileSync(path.join(pagesDir, `${idStr}.2x.png`), buf2x);
 
-        // Thumbnail (~180px wide) via scaled deviceScaleFactor
+        // 3x Ultra-Crisp lossless PNG (keeps 150%-200% zoom on HiDPI displays razor-sharp)
+        let buf3x = buf2x;
+        let fallback3x = false;
+        try {
+          await cdp.send('Emulation.setDeviceMetricsOverride', {
+            width, height, deviceScaleFactor: 3, mobile: false,
+          });
+          const shot3x = await cdp.send('Page.captureScreenshot', { format: 'png' });
+          buf3x = Buffer.from(shot3x.data, 'base64');
+        } catch (err) {
+          fallback3x = true;
+          buf3x = buf2x;
+          const msg = `page ${idStr}: 3x PNG capture failed (${err?.message || err}); fell back to 2x`;
+          warnings.push(msg);
+          console.warn(`[MODE2 WARN] ${msg}`);
+        }
+        fs.writeFileSync(path.join(pagesDir, `${idStr}.3x.png`), buf3x);
+
+        // 4x Zoom lossless PNG (under iOS 16.7M px cap for standard pages: 520*4 x 680*4 = 5.66M px)
+        let buf4x = buf3x;
+        let fallback4x = false;
+        if ((width * 4) * (height * 4) <= 16_777_216) {
+          try {
+            await cdp.send('Emulation.setDeviceMetricsOverride', {
+              width, height, deviceScaleFactor: 4, mobile: false,
+            });
+            const shot4x = await cdp.send('Page.captureScreenshot', { format: 'png' });
+            buf4x = Buffer.from(shot4x.data, 'base64');
+          } catch (err) {
+            fallback4x = true;
+            buf4x = buf3x;
+            const msg = `page ${idStr}: 4x PNG capture failed (${err?.message || err}); fell back to 3x`;
+            warnings.push(msg);
+            console.warn(`[MODE2 WARN] ${msg}`);
+          }
+        } else {
+          fallback4x = true;
+        }
+        fs.writeFileSync(path.join(pagesDir, `${idStr}.4x.png`), buf4x);
+
+        // Thumbnail (~180px wide) as compact WebP
         const thumbScale = +(180 / width).toFixed(4);
         await cdp.send('Emulation.setDeviceMetricsOverride', {
           width, height, deviceScaleFactor: thumbScale, mobile: false,
@@ -415,21 +941,40 @@ async function main() {
           width, height, deviceScaleFactor: 1, mobile: false,
         });
 
-        // Write normalized [0..1] text/alt JSON
-        totalChars += pData.fullText.length;
+        // Write text.json v2 (page-unit px coords + Intl.Segmenter clusters, NO fullText)
+        totalChars += pData.charCount;
         fs.writeFileSync(
           path.join(pagesDir, `${idStr}.text.json`),
           JSON.stringify({
+            schemaVersion: '2.0',
             pageIndex: globalPageIndex - 1,
-            coordSpace: 'normalized-0-1',
+            size: [width, height],
             dir: pData.dir,
-            fullText: pData.fullText,
+            lines: pData.lines,
             words: pData.words,
             figures: pData.figures,
           }),
         );
 
-        manifestPages.push({
+        // Write forms.json (normalized [0..1] interactive controls + links)
+        fs.writeFileSync(
+          path.join(pagesDir, `${idStr}.forms.json`),
+          JSON.stringify({
+            schemaVersion: '1.0',
+            pageIndex: globalPageIndex - 1,
+            size: [width, height],
+            fields: pData.fields,
+            links: pData.links,
+          }),
+        );
+
+        searchIndexPages.push({
+          pageIndex: globalPageIndex - 1,
+          size: [width, height],
+          words: pData.searchWords,
+        });
+
+        const pageEntry = {
           index: globalPageIndex - 1,
           id: idStr,
           title: ch.title,
@@ -438,16 +983,28 @@ async function main() {
           heightPx: height,
           aspect: +(width / height).toFixed(4),
           dir: pData.dir,
-          webp1x: `pages/${idStr}.1x.webp`,
-          webp2x: `pages/${idStr}.2x.webp`,
+          tileFormat: 'png',
+          tile1x: `pages/${idStr}.1x.png`,
+          tile2x: `pages/${idStr}.2x.png`,
+          tile3x: `pages/${idStr}.3x.png`,
+          tile4x: `pages/${idStr}.4x.png`,
+          webp1x: `pages/${idStr}.1x.png`,
+          webp2x: `pages/${idStr}.2x.png`,
           thumb: `pages/${idStr}.thumb.webp`,
           text: `pages/${idStr}.text.json`,
+          forms: `pages/${idStr}.forms.json`,
           sha256_1x: sha256(buf1x),
           bytes1x: buf1x.length,
           bytes2x: buf2x.length,
+          bytes3x: buf3x.length,
+          bytes4x: buf4x.length,
           bytesThumb: bufThumb.length,
           printLabel: String(globalPageIndex),
-        });
+        };
+        if (fallback2x) pageEntry.fallback2x = true;
+        if (fallback3x) pageEntry.fallback3x = true;
+        if (fallback4x) pageEntry.fallback4x = true;
+        manifestPages.push(pageEntry);
 
         pageMap.push({
           pageIndex: globalPageIndex - 1,
@@ -456,7 +1013,11 @@ async function main() {
           printPageLabel: String(globalPageIndex),
         });
 
+        // Re-enable JS strictly to remove our transient mask stylesheet before next page
         await cdp.send('Emulation.setScriptExecutionDisabled', { value: false });
+        await page.evaluate(() => {
+          document.getElementById('prepag-mask-widgets')?.remove();
+        });
       }
       await cdp.send('Emulation.setScriptExecutionDisabled', { value: true });
     }
@@ -471,10 +1032,13 @@ async function main() {
     bookId: args.bookId || path.basename(outDir),
     title: staged.title,
     language: staged.language,
-    dir: staged.dir,
+    dir: staged.dir || firstChapterDir || 'ltr',
     engine: {
       binary: executablePath ? path.basename(executablePath) : 'playwright-chromium',
       mode: 'mode2-single-engine-prepag',
+      format: 'png',
+      chromiumArgs,
+      fontPolicy: 'system+embedded',
       renderMs: elapsedMs,
       blockedRemoteRequests: blockedRemoteCount,
       obfuscatedFontsDecoded: staged.obfuscatedFontsDecoded || 0,
@@ -486,14 +1050,20 @@ async function main() {
       pdfBytes: pdfChunks[0] || 0,
       pageMap: 'page-map.json',
     },
+    ...(warnings.length ? { warnings } : {}),
     pages: manifestPages,
   };
 
   fs.writeFileSync(path.join(outDir, 'book-manifest.json'), JSON.stringify(manifest, null, 2));
   fs.writeFileSync(path.join(outDir, 'page-map.json'), JSON.stringify({ pages: pageMap }, null, 2));
+  // Server-only search index (intentionally NOT referenced in client book-manifest.json)
+  fs.writeFileSync(
+    path.join(outDir, 'search-index.json'),
+    JSON.stringify({ schemaVersion: 1, pages: searchIndexPages }),
+  );
 
   console.log(
-    `[MODE2] ${manifest.bookId}: ${manifest.pageCount}p, ${totalChars} chars, pdf=${manifest.artifacts.pdfBytes}B, blockedRemote=${blockedRemoteCount}, obfFonts=${manifest.engine.obfuscatedFontsDecoded}, time=${elapsedMs}ms`,
+    `[MODE2] ${manifest.bookId}: ${manifest.pageCount}p, ${totalChars} chars, pdf=${manifest.artifacts.pdfBytes}B, blockedRemote=${blockedRemoteCount}, obfFonts=${manifest.engine.obfuscatedFontsDecoded}, warnings=${warnings.length}, time=${elapsedMs}ms`,
   );
 }
 

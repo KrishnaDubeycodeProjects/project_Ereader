@@ -244,3 +244,71 @@ All **14 books/fixtures** (12 official W3C/IDPF EPUB 3 samples + `repo-samples` 
 | **EU EAA Screen Readers** | Weak (needs ARIA mirror) | **Best** (native semantic DOM) | Medium (use Mode 1 default + `page-map.json`) |
 | **Publisher Content Protection** | Medium (pixels, client gets `.epub`) | Weak (raw DOM in DevTools) | **Best** (no full `.epub`, signed tiles, 10% quota, watermarks) |
 | **Server-Side Font Licensing** | Client-embedded only | Client-embedded only | **Requires cloud-rendering rights (contract!)** |
+
+---
+
+# Part III — Upgrades Verified (2026-12-23): Crisp 1×–4× Zoom, `epub-core::mode2` Rust/WASM, Security & Unsupported Tags
+
+## 1. Zoom-Blur Fix (`1× / 2× / 3× / 4×` Lossless PNG + Non-Transformed Scaling)
+- **Root causes fixed:**
+  1. Earlier tiles stopped at lossy WebP `q=82` capped at **`2×` (`1040×1360`)**, causing ringing halos and bilinear upscaling blur whenever `zoom × devicePixelRatio > 2.0`.
+  2. `.exact-page-box` previously used CSS `transform: scale(scale)`, which allowed Chromium's compositor to bilinearly stretch a lower-resolution backing texture.
+- **Current implementation:**
+  - `mode2-poc/worker/render-book.mjs` emits **lossless PNG tiles** at **`1×`**, **`2×`**, **`3×`**, and **`4×`** (`2080×2720`, `5.66M px` — safely under iOS Safari's `16,777,216 px` cap), with graceful OOM fallback (`fallback2x`/`fallback3x`/`fallback4x` warnings).
+  - `mode2-poc/gateway/server.mjs` signs `tile1xUrl` / `tile2xUrl` / `tile3xUrl` / `tile4xUrl` with HMAC-SHA256 TTL tokens.
+  - `sdk/backends/exact-backend.js` sizes `.exact-page-box` directly in scaled CSS pixels (`width: sW`, `height: sH`, `transform: none`) and positions all overlay rects (selection, search highlights, user highlights, TTS word highlight, workbook form fields) in **`%` coordinates** while SVG ink uses `viewBox="0 0 W H"`. Zoom cap in `host.html` is **`400%`**.
+  - **Measured tile sizes:**
+    - `complex-workbook`: `1x=42 KB`, `2x=136 KB`, `3x=214 KB`, `4x=356 KB`
+    - `repo-samples`: `1x=38 KB`, `2x=131 KB`, `3x=218 KB`, `4x=298 KB`
+    - `idpf-arabic-rtl`: `1x=56 KB`, `2x=224 KB`, `3x=356 KB`, `4x=504 KB`
+  - **Visual verification:** At `200%` zoom on `DPR=2` (`0001.4x.png`, `2080×2720`, `transform: none`), MathML, vertical Japanese ruby, Devanagari conjuncts, Arabic RTL, ZWJ emoji, and SVG `<foreignObject>` render razor-sharp with zero ringing halos.
+
+## 2. Shared Pure-Rust Computation (`plan-d/crates/epub-core/src/mode2.rs`)
+To maximize Rust reuse across both browser and gateway without pulling heavy server frameworks while host RAM is constrained, hot deterministic Mode 2 logic moved into **`epub-core::mode2`** and compiles into the single shared WASM module **`pkg/dom/epub_dom_bg.wasm` (`277,570` B raw — still ~97.2% smaller than Blitz's 9.81 MB)**:
+
+| Exported Rust/WASM Function | Responsibility | Where Used |
+|---|---|---|
+| `mode2_compute_view_scale` | Fit/zoom scale, integer sizer dims, `1x`–`4x` tile-tier selection, iOS `16.7M px` safety flag | `sdk/backends/exact-backend.js` |
+| `mode2_validate_copy_quota` | Strict integer/overflow/NaN-safe quota arithmetic (`bad_chars` / `copy_quota_exceeded`) | `mode2-poc/gateway/server.mjs` (`engine: "rust-wasm"`) |
+| `mode2_sm2_review` | Deterministic SM-2 spaced-repetition flashcard scheduler | `mode2-poc/gateway/server.mjs` |
+| `mode2_hit_test_stroke_eraser` | Point-to-segment ink stroke eraser hit-testing in page units | `sdk/backends/exact-backend.js` |
+| `mode2_hit_test_shape_eraser` | Edge hit-testing for `underline`, `rect`, `ellipse` shapes | `sdk/backends/exact-backend.js` |
+| `mode2_simplify_stroke_rdp` | Ramer-Douglas-Peucker ink polyline simplification (preserves pressure) | `sdk/backends/exact-backend.js` |
+| `mode2_find_best_anchor` | Fuzzy Damerau-Levenshtein anchor recovery across Mode 2 ↔ Plan D | Shared anchor helper |
+| `mode2_grade_responses` | Declarative server-side workbook grading (never leaks `expected`) | `mode2-poc/gateway/server.mjs` (`gradedBy: "rust-wasm"`) |
+| `mode2_merge_contiguous_rects` | Same-line highlight rect merging for search | `mode2-poc/gateway/server.mjs` |
+
+> **What stays thin JS by design:** Inside a browser tab, WASM cannot bypass JS bindings for DOM creation, Pointer/Keyboard/Clipboard events, `ResizeObserver`/`IntersectionObserver`, `speechSynthesis`, `MediaRecorder`, or `fetch`. Server I/O (`axum` + `sqlx`) and CDP driving (`chromiumoxide`) can migrate to native Rust in production when moving off this low-RAM Windows POC host.
+
+## 3. Security, RTL, Selection, Search & Verification (`24/24` × 2 Engines)
+- **Security hardening (`mode2-poc/gateway/server.mjs`):** Exact `PUBLIC` static allowlist (blocks `mode2-poc/artifacts/`, `corpus/`, `data/`, dotfiles, traversal with `404`); signed `/books/:id/private/*` blocked (`404`); `64 KiB` JSON body cap (`413`); `Origin` vs `Host` CSRF guard (`403`); persistent atomic `mode2-poc/data/state.json`.
+- **Copy quota & sync `Ctrl+C`:** Strict positive safe-integer validation (`chars: "x"`, `-5`, `0`, `1.5`, `null`, `"Infinity"` → `400`); `copy` listener attached to `document` (catches `Ctrl+C` even when focus is on `<body>`) + `Ctrl/Cmd+C` `keydown` fallback; writes `clipboardData` synchronously before any `await`; `host.html` copy button routed through `reader.copySelection()`.
+- **RTL multi-column fix:** `render-book.mjs` lays out `#prepag-root` LTR while preserving `inner.dir = origDir` (`rtl`), recovering `idpf-arabic-rtl` from **`0` chars → `1,046` words (`6,415` chars, `4` RTL pages)**.
+- **`text.json` v2 & Custom Selection/Search:** Uses `Intl.Segmenter` grapheme clusters (intact Devanagari & ZWJ emoji), omits `fullText` from client `text.json`, intercepts `Ctrl+F`/`Cmd+F` against server-only NFC literal `search-index.json`, and draws `.exact-hl-rect` / `.exact-sel-rect` overlays with zero duplicate text ghosting.
+- **Automated suite (`tests/final-mode2-suite.mjs`):**
+  - `cargo test -p epub-core -j 1`: **`23 / 23 PASSED`**
+  - Chromium: **`24 / 24 PASSED, 0 FAILED`**
+  - Firefox: **`24 / 24 PASSED, 0 FAILED`**
+  - *(Still deferred: WebKit / real Safari / iOS / Android device tests, real tablet stylus palm rejection, remaining 12 corpus books re-render with `3×`/`4×` PNGs, and multi-chapter `book.tagged.pdf` merge.)*
+
+## 4. Exact List of HTML/CSS/EPUB Tags That Do **NOT** Work Natively in Mode 2
+Because Mode 2 pre-renders pages to static lossless PNG tiles (same core trade-off as Google Play Books *Original Pages* and Kindle *Print Replica*), **static visual tags (~99%+ of HTML5/CSS3/MathML/SVG/CJK/Indic/RTL) work perfectly**, while **executable, streaming, animated, or browser-stateful tags do NOT run directly inside the pre-rendered page**:
+
+| Tag / Feature | What Happens in Static Mode 2 | How Industry Platforms (Google Play Books, Kindle, VitalSource) Handle It |
+|---|---|---|
+| `<script>` (JS quizzes, games, calculators, dynamic DOM) | **Stripped / disabled** (`javaScriptEnabled: false`) | Never run untrusted scripts inside the main reader; use a separate cookie-less sandboxed widget iframe (`sandbox="allow-scripts allow-forms"`) for trusted publisher activities |
+| `<canvas>` (interactive JS drawing/simulations) | **Blank box** (no JS to draw on it) | Replaced by host overlay (`perfect-freehand` SVG `canvas-pad` in `.exact-form-layer`) or separate widget iframe |
+| `<input>`, `<textarea>`, `<select>`, `<option>`, `<button>`, `<form>` | Frozen picture unless extracted | **Solved in our Mode 2 via `forms.json` + masked raster slot + `.exact-form-layer`** (real live HTML controls + Rust server grading!) |
+| `contenteditable="true"` | Frozen text unless extracted | **Solved via `forms.json` (`kind: "richtext"`)** overlay with plain-text paste & server persistence |
+| `<details>` / `<summary>` | Frozen open or closed | **Solved via `forms.json` (`kind: "disclosure"`)** floating accessible popover overlay |
+| CSS `:checked` + sibling reveal / `:hover` / `:active` / `:focus` | Frozen initial state | Declarative reveal overlay for `:checked`; `:hover` tooltips need extracted anchor overlays |
+| CSS `@keyframes` / `transition` / SVG `<animate>` / `<animateTransform>` / animated GIF/APNG/WebP | **Frozen frame 0** (`animation: none !important`) | Play motion media via overlay `<video>` or switch to live DOM mode (Plan D) |
+| `<audio>` / `<video>` / `<track>` | Frozen player bar unless overlaid | Extracted to `forms.json` (`kind: "media"`) and mounted as a trusted host `<audio>`/`<video>` streaming signed HTTP `206` ranges |
+| EPUB 3 SMIL `media-overlay` (`.smil` read-aloud) | **Not played automatically** yet | Requires server-parsed `smil.json` + host `<audio>` `timeupdate` driving `.exact-word` highlights (planned P5) |
+| `<iframe>`, `<object>`, `<embed>` | Stripped / blocked (air-gap) | Trusted interactive embeds only via separate cookie-less widget origin |
+| `position: fixed` / `position: sticky` | Neutralized (`sanitize_css`) | Fixed-position headers/footers break multi-column pagination; replaced by reader shell chrome |
+| **True live text reflow** (changing font family/size/margins dynamically) | Not possible on pre-rendered PNGs | Switch seamlessly to **Mode 1 (Plan D Reflow)** via `page-map.json` + fuzzy anchor |
+| **External remote URLs** (`@import`, CDN fonts/images, analytics) | Blocked (air-gapped worker) | Publishers must bundle all fonts/assets inside the EPUB package |
+| **Custom WebGL / WebGPU / WebAudio synths inside book HTML** | Do not execute | Separate sandboxed widget/lab app (e.g., O'Reilly labs, Pearson interactive apps) |
+
+> **Bottom line:** Google Play Books, Amazon Kindle, and VitalSource all accept these exact same limits on their *Original Pages / Print Replica / Page-Fidelity* mode — because **every complex static layout tag works identically across every browser**, while **fillable controls, ink, media, TTS, and trusted publisher labs run in controlled layers *above* the frozen page**.

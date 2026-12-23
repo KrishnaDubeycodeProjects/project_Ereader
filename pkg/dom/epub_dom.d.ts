@@ -47,6 +47,51 @@ export class EpubDomCore {
     sanitize_css(css: string): string;
 }
 
+/**
+ * Rust/WASM: Computes exact view scale, integer sizer dimensions, and crisp PNG tile tier (`1x`–`4x`).
+ */
+export function mode2_compute_view_scale(page_w: number, page_h: number, avail_w: number, user_zoom: number, dpr: number): any;
+
+/**
+ * Rust/WASM: Fuzzy Damerau-Levenshtein anchor recovery across editions & Mode 2 <-> Plan D switches.
+ */
+export function mode2_find_best_anchor(target: string, candidates_json: string, min_score: number): number;
+
+/**
+ * Rust/WASM: Evaluates declarative workbook answer-key rules (returns JSON string, never leaks `expected`).
+ */
+export function mode2_grade_responses(values_json: string, answer_key_json: string): string;
+
+/**
+ * Rust/WASM: Hit-test a normalized SVG shape (`underline` | `rect` | `ellipse`) against `(px, py)`.
+ */
+export function mode2_hit_test_shape_eraser(px: number, py: number, tol: number, kind: string, u0: number, v0: number, u1: number, v1: number, page_w: number, page_h: number): boolean;
+
+/**
+ * Rust/WASM: Hit-test a normalized `[u0, v0, ...]` ink stroke against `(px, py)` in page units.
+ */
+export function mode2_hit_test_stroke_eraser(px: number, py: number, tol: number, flat_uv: Float64Array | number[], page_w: number, page_h: number): boolean;
+
+/**
+ * Rust/WASM: Merges contiguous same-line normalized `[x, y, w, h]` highlight rects (returns JSON string).
+ */
+export function mode2_merge_contiguous_rects(rects_json: string): string;
+
+/**
+ * Rust/WASM: Ramer-Douglas-Peucker simplification over packed `[u, v, p, ...]` ink triples.
+ */
+export function mode2_simplify_stroke_rdp(flat_uvp: Float64Array | number[], epsilon: number): Float64Array;
+
+/**
+ * Rust/WASM: Deterministic SM-2 spaced-repetition flashcard review calculation.
+ */
+export function mode2_sm2_review(reps: number, interval: number, ease: number, rating: string): any;
+
+/**
+ * Rust/WASM: Strict integer copy-quota validator & subtraction (prevents NaN/overflow poisoning).
+ */
+export function mode2_validate_copy_quota(used: number, limit: number, req_chars: number): any;
+
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
 export interface InitOutput {
@@ -62,6 +107,15 @@ export interface InitOutput {
     readonly epubdomcore_open_epub: (a: number, b: number, c: number, d: number) => void;
     readonly epubdomcore_resolve_path: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly epubdomcore_sanitize_css: (a: number, b: number, c: number, d: number) => void;
+    readonly mode2_compute_view_scale: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+    readonly mode2_find_best_anchor: (a: number, b: number, c: number, d: number, e: number) => number;
+    readonly mode2_grade_responses: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly mode2_hit_test_shape_eraser: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => number;
+    readonly mode2_hit_test_stroke_eraser: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => number;
+    readonly mode2_merge_contiguous_rects: (a: number, b: number, c: number) => void;
+    readonly mode2_simplify_stroke_rdp: (a: number, b: number, c: number, d: number) => void;
+    readonly mode2_sm2_review: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+    readonly mode2_validate_copy_quota: (a: number, b: number, c: number, d: number) => void;
     readonly __wbindgen_export: (a: number, b: number) => number;
     readonly __wbindgen_export2: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_export3: (a: number, b: number, c: number) => void;

@@ -1,4 +1,28 @@
-export type ReaderBackend = 'blitz' | 'dom';
+export type ReaderBackend = 'blitz' | 'dom' | 'exact';
+
+export type ReaderTheme = 'light' | 'sepia' | 'dark' | 'high-contrast';
+
+export type ReaderTool =
+  | 'select'
+  | 'highlight'
+  | 'pen'
+  | 'underline'
+  | 'rect'
+  | 'ellipse'
+  | 'eraser';
+
+export interface DisplayPrefs {
+  theme?: ReaderTheme;
+}
+
+export interface ReaderAnchor {
+  pageIndex?: number;
+  spineHref?: string;
+  sectionId?: string;
+  printPageLabel?: string;
+  cfi?: string;
+  quote?: string;
+}
 
 export interface EngineMetrics {
   pageWidth: number;
@@ -17,6 +41,8 @@ export interface EngineMetrics {
   backend?: ReaderBackend;
   sanitizer?: string;
   warnings?: string[];
+  copyStatus?: string;
+  theme?: ReaderTheme;
 }
 
 export interface PageSlice {
@@ -95,13 +121,17 @@ export interface EpubReaderOptions {
   width?: number;
   height?: number;
   hidpiScale?: number;
-  zoom?: number;
+  zoom?: number | null;
   paginated?: boolean;
   columnGap?: number;
+  bookId?: string;
+  enablePdfPreview?: boolean;
+  theme?: ReaderTheme;
   wasmInput?: RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
   assetFetcher?: (url: string) => Promise<Uint8Array>;
   onChange?: (state: ReaderState) => void;
   onExternalLink?: (href: string) => void;
+  onSwitchMode?: (mode: ReaderBackend, anchor?: ReaderAnchor) => void;
 }
 
 export interface FontMeta {
@@ -139,6 +169,12 @@ export class EpubReader {
   getToc(): TocEntry[];
   getSelectedText(): string;
   clearSelection(): void;
+  copySelection?(): Promise<boolean>;
+  setDisplayPrefs?(prefs: DisplayPrefs): void;
+  getCurrentAnchor?(): ReaderAnchor;
+  goToAnchor?(anchor: ReaderAnchor | string): number | Promise<number>;
+  openSearch?(initialQuery?: string): void;
+  setTool?(tool: ReaderTool): void;
   hitTest(cssX: number, cssY: number): HitInfo;
   clickAt(cssX: number, cssY: number): Promise<ClickResult>;
   getSecurityReport?(): SecurityReport;

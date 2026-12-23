@@ -190,6 +190,13 @@
       padding: 16px 24px;
       overflow: auto;
       background: var(--bg);
+      min-width: 0;
+      min-height: 0;
+    }
+    section.stage.exact-stage {
+      padding: 0;
+      align-items: stretch;
+      overflow: hidden;
     }
 
     aside.sidebar {
@@ -280,6 +287,10 @@
       flex-direction: column;
       align-items: center;
     }
+    section.stage.exact-stage .canvas-frame {
+      height: 100%;
+      align-items: stretch;
+    }
     canvas#epub-canvas,
     #epub-dom-container {
       border-radius: var(--radius);
@@ -300,6 +311,13 @@
       height: 680px;
       overflow: hidden;
       position: relative;
+    }
+    #epub-dom-container.exact-container {
+      width: 100% !important;
+      height: 100% !important;
+      border: none;
+      border-radius: 0;
+      box-shadow: none;
     }
 
     .editor-head {
@@ -394,6 +412,10 @@
       main.workspace[data-mobile-tab="output"] > section.stage {
         display: flex;
         padding: 12px 10px;
+      }
+      main.workspace[data-mobile-tab="output"] > section.stage.exact-stage {
+        padding: 0;
+        overflow: hidden;
       }
       main.workspace[data-mobile-tab="code"] > section.editor-drawer,
       main.workspace[data-mobile-tab="code"] > section.editor-drawer.hidden {
@@ -572,15 +594,28 @@
 
     const urlParams = new URLSearchParams(window.location.search);
     const backendParam = (urlParams.get('backend') || '').toLowerCase();
-    const backend = backendParam === 'dom' ? 'dom' : (backendParam === 'exact' ? 'exact' : 'blitz');
-    backendSelect.value = backend;
-    if (backend === 'dom' || backend === 'exact') {
-      canvas.style.display = 'none';
-      domContainer.style.display = 'block';
-    } else {
-      canvas.style.display = 'block';
-      domContainer.style.display = 'none';
+    let backend = backendParam === 'dom' ? 'dom' : (backendParam === 'exact' ? 'exact' : 'blitz');
+    const stageEl = document.querySelector('section.stage');
+
+    function applyBackendLayout(activeBackend) {
+      backendSelect.value = activeBackend;
+      if (activeBackend === 'dom' || activeBackend === 'exact') {
+        canvas.style.display = 'none';
+        domContainer.style.display = 'block';
+        domContainer.classList.toggle('exact-container', activeBackend === 'exact');
+        stageEl.classList.toggle('exact-stage', activeBackend === 'exact');
+        if (activeBackend === 'exact') {
+          domContainer.style.width = '100%';
+          domContainer.style.height = '100%';
+        }
+      } else {
+        canvas.style.display = 'block';
+        domContainer.style.display = 'none';
+        domContainer.classList.remove('exact-container');
+        stageEl.classList.remove('exact-stage');
+      }
     }
+    applyBackendLayout(backend);
 
     function syncUI(state) {
       const m = state.metrics;
@@ -597,9 +632,12 @@
       zoomIndicator.textContent = `${Math.round(m.zoom * 100)}%`;
       const scaledW = Math.round(BASE_WIDTH * m.zoom);
       const scaledH = Math.round(BASE_HEIGHT * m.zoom);
-      if (backend === 'dom' || backend === 'exact') {
-        domContainer.style.width = `${backend === 'exact' ? Math.max(520, scaledW + 40) : scaledW}px`;
-        domContainer.style.height = `${backend === 'exact' ? Math.max(680, scaledH + 64) : scaledH}px`;
+      if (backend === 'exact') {
+        domContainer.style.width = '100%';
+        domContainer.style.height = '100%';
+      } else if (backend === 'dom') {
+        domContainer.style.width = `${scaledW}px`;
+        domContainer.style.height = `${scaledH}px`;
       } else {
         canvas.style.width = `${scaledW}px`;
         canvas.style.height = `${scaledH}px`;
@@ -609,11 +647,12 @@
         backend === 'dom'
           ? 'Host DOM + epub-core WASM'
           : (backend === 'exact'
-            ? 'Mode 2 Exact (Pre-Paginated + perfect-freehand + PDF.js)'
+            ? 'Mode 2 Exact (Pre-Paginated + perfect-freehand)'
             : 'Blitz + Vello CPU');
+      const copyExtra = m.copyStatus ? ` • ${m.copyStatus}` : '';
       statusInfo.textContent =
         `${m.title || 'Untitled'} • ${m.renderWidth}×${m.renderHeight} px • ` +
-        `Doc height ${Math.round(m.documentHeight)} px • ${engineLabel}`;
+        `Doc height ${Math.round(m.documentHeight)} px • ${engineLabel}${copyExtra}`;
 
       tocList.innerHTML = '';
       for (const entry of state.toc || []) {
@@ -667,42 +706,116 @@
       await reader.loadUrl(url);
     }
 
-    async function main() {
-      sourceEditor.value = STARTER_HTML;
+    async function ensureDomPurify() {
+      if (window.DOMPurify) return;
+      try {
+        const mod = await import('./mode2-poc/node_modules/dompurify/dist/purify.es.mjs');
+        window.DOMPurify = mod.default || mod;
+      } catch {
+        // Optional when served without mode2-poc/node_modules; backends fall back cleanly.
+      }
+    }
 
-      tabCodeBtn.addEventListener('click', () => setMobileTab('code'));
-      tabOutputBtn.addEventListener('click', () => setMobileTab('output'));
-      tabTocBtn.addEventListener('click', () => setMobileTab('toc'));
-
-      backendSelect.addEventListener('change', () => {
-        const nextUrl = new URL(window.location.href);
-        nextUrl.searchParams.set('backend', backendSelect.value);
-        window.location.href = nextUrl.href;
-      });
-
+    function buildReaderOptions(activeBackend, opts = {}) {
       const readerOptions = {
-        backend,
+        backend: activeBackend,
         width: BASE_WIDTH,
         height: BASE_HEIGHT,
         hidpiScale: window.devicePixelRatio || 1,
-        zoom: currentZoom,
-        paginated: true,
+        zoom: opts.zoom !== undefined ? opts.zoom : (activeBackend === 'exact' ? null : currentZoom),
+        paginated: opts.paginated !== undefined ? opts.paginated : true,
         onChange: syncUI,
         onExternalLink: (href) => {
           statusInfo.textContent = `External link: ${href}`;
         },
       };
-      if (backend === 'dom' || backend === 'exact') {
+      if (activeBackend === 'dom' || activeBackend === 'exact') {
         readerOptions.container = domContainer;
-        if (backend === 'exact' && urlParams.get('book')) {
-          readerOptions.bookId = urlParams.get('book');
+        if (activeBackend === 'exact' && (opts.bookId || urlParams.get('book'))) {
+          readerOptions.bookId = opts.bookId || urlParams.get('book');
         }
       } else {
         readerOptions.canvas = canvas;
       }
-      reader = await createEpubReader(readerOptions);
+      return readerOptions;
+    }
 
-      await loadChapterUrl('./samples/chapter1.xhtml', false);
+    async function switchBackendInPlace(nextBackend) {
+      const prevBackend = backend;
+      // Only fall back to full reload when involving the Blitz WASM backend.
+      if (prevBackend === 'blitz' || nextBackend === 'blitz') {
+        const nextUrl = new URL(window.location.href);
+        nextUrl.searchParams.set('backend', nextBackend);
+        window.location.href = nextUrl.href;
+        return;
+      }
+      const prevMetrics = reader?.getMetrics?.() || {};
+      const prevAnchor = typeof reader?.getCurrentAnchor === 'function' ? reader.getCurrentAnchor() : null;
+      const prevBookId = reader?.bookId || urlParams.get('book') || null;
+      const prevZoom = prevMetrics.zoom ?? currentZoom;
+      const prevPaginated = typeof prevMetrics.paginated === 'boolean' ? prevMetrics.paginated : true;
+
+      try { reader?.destroy?.(); } catch { /* ignore */ }
+      backend = nextBackend;
+      applyBackendLayout(backend);
+
+      const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.set('backend', backend);
+      if (prevBookId && backend === 'exact') nextUrl.searchParams.set('book', prevBookId);
+      window.history.replaceState({}, '', nextUrl.href);
+
+      reader = await createEpubReader(buildReaderOptions(backend, {
+        bookId: prevBookId,
+        zoom: backend === 'exact' ? null : prevZoom,
+        paginated: prevPaginated,
+      }));
+      if (backend === 'dom') {
+        let loaded = false;
+        if (prevBookId && prevAnchor?.spineHref) {
+          try {
+            const srcUrl = `/api/books/${encodeURIComponent(prevBookId)}/source/${prevAnchor.spineHref}`;
+            const r = await fetch(srcUrl);
+            if (r.ok) {
+              const html = await r.text();
+              await reader.loadSource(html, {
+                baseUrl: new URL(srcUrl, window.location.href).href,
+                isXhtml: /\.xhtml$/i.test(prevAnchor.spineHref),
+              });
+              loaded = true;
+            }
+          } catch { /* fallback below */ }
+        }
+        if (!loaded) {
+          await loadChapterUrl(chapterSelect.value || './samples/chapter1.xhtml', false);
+        }
+        if (prevAnchor && typeof reader.goToAnchor === 'function') {
+          await reader.goToAnchor(prevAnchor);
+        }
+      } else if (backend === 'exact' && prevAnchor && typeof reader.goToAnchor === 'function') {
+        reader.goToAnchor(prevAnchor);
+      }
+      if (typeof reader.setPaginated === 'function') reader.setPaginated(prevPaginated);
+      currentZoom = prevZoom;
+    }
+
+    async function main() {
+      sourceEditor.value = STARTER_HTML;
+      await ensureDomPurify();
+
+      tabCodeBtn.addEventListener('click', () => setMobileTab('code'));
+      tabOutputBtn.addEventListener('click', () => setMobileTab('output'));
+      tabTocBtn.addEventListener('click', () => setMobileTab('toc'));
+
+      backendSelect.addEventListener('change', async () => {
+        await switchBackendInPlace(backendSelect.value);
+      });
+
+      reader = await createEpubReader(buildReaderOptions(backend));
+
+      // Skip needless chapter fetch when in Exact (Mode 2) backend
+      if (backend !== 'exact') {
+        await loadChapterUrl('./samples/chapter1.xhtml', false);
+      }
 
       chapterSelect.addEventListener('change', async () => {
         await loadChapterUrl(chapterSelect.value);
@@ -739,11 +852,13 @@
       });
 
       zoomInBtn.addEventListener('click', () => {
-        currentZoom = Math.min(2.0, +(currentZoom + 0.25).toFixed(2));
+        const cur = reader?.getMetrics?.().zoom ?? currentZoom;
+        currentZoom = Math.min(4.0, +(Math.round((cur + 0.25) * 4) / 4).toFixed(2));
         reader.setZoom(currentZoom);
       });
       zoomOutBtn.addEventListener('click', () => {
-        currentZoom = Math.max(0.5, +(currentZoom - 0.25).toFixed(2));
+        const cur = reader?.getMetrics?.().zoom ?? currentZoom;
+        currentZoom = Math.max(0.5, +(Math.round((cur - 0.25) * 4) / 4).toFixed(2));
         reader.setZoom(currentZoom);
       });
 
@@ -762,7 +877,14 @@
         if (window.innerWidth <= 900) setMobileTab('output');
       });
 
+      // Route copy through reader.copySelection() when available (enforces Mode 2 copy quota!)
       copySelectionBtn.addEventListener('click', async () => {
+        if (typeof reader.copySelection === 'function') {
+          const ok = await reader.copySelection();
+          const m = reader.getMetrics?.() || {};
+          statusInfo.textContent = m.copyStatus || (ok ? 'Copied selected text to clipboard.' : 'Copy blocked by quota.');
+          return;
+        }
         const text = reader.getSelectedText();
         if (text && navigator.clipboard) {
           await navigator.clipboard.writeText(text);
@@ -771,7 +893,15 @@
       });
 
       window.addEventListener('keydown', (e) => {
-        if (document.activeElement === sourceEditor) return;
+        const ae = document.activeElement;
+        if (
+          ae === sourceEditor ||
+          ae?.tagName === 'INPUT' ||
+          ae?.tagName === 'TEXTAREA' ||
+          ae?.tagName === 'SELECT' ||
+          ae?.isContentEditable
+        ) return;
+        if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
         if (e.key === 'ArrowRight' || e.key === 'PageDown') {
           e.preventDefault();
           reader.nextPage();

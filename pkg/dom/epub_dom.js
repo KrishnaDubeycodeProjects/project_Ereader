@@ -215,9 +215,263 @@ export class EpubDomCore {
     }
 }
 if (Symbol.dispose) EpubDomCore.prototype[Symbol.dispose] = EpubDomCore.prototype.free;
+
+/**
+ * Rust/WASM: Computes exact view scale, integer sizer dimensions, and crisp PNG tile tier (`1x`–`4x`).
+ * @param {number} page_w
+ * @param {number} page_h
+ * @param {number} avail_w
+ * @param {number} user_zoom
+ * @param {number} dpr
+ * @returns {any}
+ */
+export function mode2_compute_view_scale(page_w, page_h, avail_w, user_zoom, dpr) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+        wasm.mode2_compute_view_scale(retptr, page_w, page_h, avail_w, user_zoom, dpr);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+        if (r2) {
+            throw takeFromExternrefTable0(r1);
+        }
+        return takeFromExternrefTable0(r0);
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
+}
+
+/**
+ * Rust/WASM: Fuzzy Damerau-Levenshtein anchor recovery across editions & Mode 2 <-> Plan D switches.
+ * @param {string} target
+ * @param {string} candidates_json
+ * @param {number} min_score
+ * @returns {number}
+ */
+export function mode2_find_best_anchor(target, candidates_json, min_score) {
+    const val3 = +min_score;
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passStringToWasm0(target, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passStringToWasm0(candidates_json, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_export3(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_export3(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.mode2_find_best_anchor(ptr0, len0, ptr1, len1, val3);
+    return ret;
+}
+
+/**
+ * Rust/WASM: Evaluates declarative workbook answer-key rules (returns JSON string, never leaks `expected`).
+ * @param {string} values_json
+ * @param {string} answer_key_json
+ * @returns {string}
+ */
+export function mode2_grade_responses(values_json, answer_key_json) {
+    let deferred4_0;
+    let deferred4_1;
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(values_json, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(answer_key_json, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_export3(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_export3(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        wasm.mode2_grade_responses(retptr, ptr0, len0, ptr1, len1);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+        var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+        var ptr3 = r0;
+        var len3 = r1;
+        if (r3) {
+            ptr3 = 0; len3 = 0;
+            throw takeFromExternrefTable0(r2);
+        }
+        deferred4_0 = ptr3;
+        deferred4_1 = len3;
+        return getStringFromWasm0(ptr3, len3);
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+        wasm.__wbindgen_export3(deferred4_0, deferred4_1, 1);
+    }
+}
+
+/**
+ * Rust/WASM: Hit-test a normalized SVG shape (`underline` | `rect` | `ellipse`) against `(px, py)`.
+ * @param {number} px
+ * @param {number} py
+ * @param {number} tol
+ * @param {string} kind
+ * @param {number} u0
+ * @param {number} v0
+ * @param {number} u1
+ * @param {number} v1
+ * @param {number} page_w
+ * @param {number} page_h
+ * @returns {boolean}
+ */
+export function mode2_hit_test_shape_eraser(px, py, tol, kind, u0, v0, u1, v1, page_w, page_h) {
+    const val2 = +px;
+    const val3 = +py;
+    const val4 = +tol;
+    const val5 = +u0;
+    const val6 = +v0;
+    const val7 = +u1;
+    const val8 = +v1;
+    const val9 = +page_w;
+    const val10 = +page_h;
+    const ptr0 = passStringToWasm0(kind, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.mode2_hit_test_shape_eraser(val2, val3, val4, ptr0, len0, val5, val6, val7, val8, val9, val10);
+    return ret !== 0;
+}
+
+/**
+ * Rust/WASM: Hit-test a normalized `[u0, v0, ...]` ink stroke against `(px, py)` in page units.
+ * @param {number} px
+ * @param {number} py
+ * @param {number} tol
+ * @param {Float64Array | number[]} flat_uv
+ * @param {number} page_w
+ * @param {number} page_h
+ * @returns {boolean}
+ */
+export function mode2_hit_test_stroke_eraser(px, py, tol, flat_uv, page_w, page_h) {
+    const val2 = +px;
+    const val3 = +py;
+    const val4 = +tol;
+    const val5 = +page_w;
+    const val6 = +page_h;
+    const ptr0 = passArrayF64ToWasm0(flat_uv, wasm.__wbindgen_export);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.mode2_hit_test_stroke_eraser(val2, val3, val4, ptr0, len0, val5, val6);
+    return ret !== 0;
+}
+
+/**
+ * Rust/WASM: Merges contiguous same-line normalized `[x, y, w, h]` highlight rects (returns JSON string).
+ * @param {string} rects_json
+ * @returns {string}
+ */
+export function mode2_merge_contiguous_rects(rects_json) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+        const ptr0 = passStringToWasm0(rects_json, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.mode2_merge_contiguous_rects(retptr, ptr0, len0);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+        var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+        var ptr2 = r0;
+        var len2 = r1;
+        if (r3) {
+            ptr2 = 0; len2 = 0;
+            throw takeFromExternrefTable0(r2);
+        }
+        deferred3_0 = ptr2;
+        deferred3_1 = len2;
+        return getStringFromWasm0(ptr2, len2);
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+        wasm.__wbindgen_export3(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * Rust/WASM: Ramer-Douglas-Peucker simplification over packed `[u, v, p, ...]` ink triples.
+ * @param {Float64Array | number[]} flat_uvp
+ * @param {number} epsilon
+ * @returns {Float64Array}
+ */
+export function mode2_simplify_stroke_rdp(flat_uvp, epsilon) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+        const val2 = +epsilon;
+        const ptr0 = passArrayF64ToWasm0(flat_uvp, wasm.__wbindgen_export);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.mode2_simplify_stroke_rdp(retptr, ptr0, len0, val2);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var v3 = getArrayF64FromWasm0(r0, r1).slice();
+        wasm.__wbindgen_export3(r0, r1 * 8, 8);
+        return v3;
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
+}
+
+/**
+ * Rust/WASM: Deterministic SM-2 spaced-repetition flashcard review calculation.
+ * @param {number} reps
+ * @param {number} interval
+ * @param {number} ease
+ * @param {string} rating
+ * @returns {any}
+ */
+export function mode2_sm2_review(reps, interval, ease, rating) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+        const val2 = +reps;
+        const val3 = +interval;
+        const val4 = +ease;
+        const ptr0 = passStringToWasm0(rating, wasm.__wbindgen_export, wasm.__wbindgen_export2);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.mode2_sm2_review(retptr, val2, val3, val4, ptr0, len0);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+        if (r2) {
+            throw takeFromExternrefTable0(r1);
+        }
+        return takeFromExternrefTable0(r0);
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
+}
+
+/**
+ * Rust/WASM: Strict integer copy-quota validator & subtraction (prevents NaN/overflow poisoning).
+ * @param {number} used
+ * @param {number} limit
+ * @param {number} req_chars
+ * @returns {any}
+ */
+export function mode2_validate_copy_quota(used, limit, req_chars) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+        wasm.mode2_validate_copy_quota(retptr, used, limit, req_chars);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+        if (r2) {
+            throw takeFromExternrefTable0(r1);
+        }
+        return takeFromExternrefTable0(r0);
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
+}
 function __wbg_get_imports() {
     const import0 = {
         __proto__: null,
+        __wbg_Error_208446807d0d1e30: function(arg0, arg1) {
+            const ret = Error(getStringFromWasm0(arg0, arg1));
+            return ret;
+        },
         __wbg_String_8564e559799eccda: function(arg0, arg1) {
             const ret = String(arg1);
             const ptr1 = passStringToWasm0(ret, wasm.__wbindgen_export, wasm.__wbindgen_export2);
@@ -276,6 +530,11 @@ const EpubDomCoreFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_epubdomcore_free(ptr, 1));
 
+function getArrayF64FromWasm0(ptr, len) {
+    ptr = ptr >>> 0;
+    return getFloat64ArrayMemory0().subarray(ptr / 8, ptr / 8 + len);
+}
+
 function getArrayU8FromWasm0(ptr, len) {
     ptr = ptr >>> 0;
     return getUint8ArrayMemory0().subarray(ptr / 1, ptr / 1 + len);
@@ -287,6 +546,14 @@ function getDataViewMemory0() {
         cachedDataViewMemory0 = new DataView(wasm.memory.buffer);
     }
     return cachedDataViewMemory0;
+}
+
+let cachedFloat64ArrayMemory0 = null;
+function getFloat64ArrayMemory0() {
+    if (cachedFloat64ArrayMemory0 === null || cachedFloat64ArrayMemory0.byteLength === 0) {
+        cachedFloat64ArrayMemory0 = new Float64Array(wasm.memory.buffer);
+    }
+    return cachedFloat64ArrayMemory0;
 }
 
 function getStringFromWasm0(ptr, len) {
@@ -305,6 +572,13 @@ function getUint8ArrayMemory0() {
 function passArray8ToWasm0(arg, malloc) {
     const ptr = malloc(arg.length * 1, 1) >>> 0;
     getUint8ArrayMemory0().set(arg, ptr / 1);
+    WASM_VECTOR_LEN = arg.length;
+    return ptr;
+}
+
+function passArrayF64ToWasm0(arg, malloc) {
+    const ptr = malloc(arg.length * 8, 8) >>> 0;
+    getFloat64ArrayMemory0().set(arg, ptr / 8);
     WASM_VECTOR_LEN = arg.length;
     return ptr;
 }
@@ -387,6 +661,7 @@ function __wbg_finalize_init(instance, module) {
     wasm = instance.exports;
     wasmModule = module;
     cachedDataViewMemory0 = null;
+    cachedFloat64ArrayMemory0 = null;
     cachedUint8ArrayMemory0 = null;
     wasm.__wbindgen_start();
     return wasm;

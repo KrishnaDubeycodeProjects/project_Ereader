@@ -1,5 +1,6 @@
 pub mod archive;
 pub mod geom;
+pub mod mode2;
 pub mod opf;
 pub mod security;
 
@@ -12,6 +13,12 @@ pub use archive::{
 pub use geom::{
     compute_pages_from_records, records_from_u32_words, GeomRecord, PageMetrics, PaginationReport,
     FLAG_ATOMIC, FLAG_HEADING, FLAG_OVERFLOW, GEOM_WORDS_PER_RECORD,
+};
+pub use mode2::{
+    apply_sm2_review, compute_view_scale, dist_point_to_seg, find_best_anchor_index,
+    grade_responses_json, hit_test_shape_eraser, hit_test_stroke_eraser,
+    merge_contiguous_rects_json, simplify_stroke_rdp, validate_copy_quota, FieldGradeResult,
+    GradeSummary, QuotaDecision, Sm2State, ViewScaleResult, IOS_MAX_CANVAS_PIXELS,
 };
 pub use opf::{
     parse_epub, parse_epub3_nav, parse_ncx, parse_opf, EpubManifestItem, EpubMetadata,

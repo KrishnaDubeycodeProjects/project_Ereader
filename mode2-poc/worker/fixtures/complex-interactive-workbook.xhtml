@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <title>Complex &amp; Interactive Workbook Stress Test</title>
+  <style>
+    :root { --accent: #1d4ed8; --surface: #eff6ff; --border: #93c5fd; }
+    * { box-sizing: border-box; }
+    body {
+      font-family: "Noto Sans", "Segoe UI", "Nirmala UI", sans-serif;
+      font-size: 13px;
+      line-height: 1.45;
+      color: #0f172a;
+      background: #fcfaf5;
+      margin: 0;
+      padding: 18px;
+    }
+    h1 { font-size: 18px; margin: 0 0 8px; color: var(--accent); border-bottom: 2px solid var(--accent); padding-bottom: 4px; }
+    h2 { font-size: 13px; margin: 12px 0 6px; color: #1e3a8a; text-transform: uppercase; letter-spacing: 0.04em; }
+    .grid-demo {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      margin: 6px 0 10px;
+    }
+    .grid-cell {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: calc(4px + 4px);
+      border-radius: 6px;
+      text-align: center;
+      font-weight: 600;
+      font-size: 11px;
+    }
+    .badge-fx {
+      display: inline-block;
+      background: linear-gradient(135deg, #1d4ed8, #7c3aed);
+      color: #fff;
+      padding: 4px 12px;
+      clip-path: polygon(6% 0%, 100% 0%, 94% 100%, 0% 100%);
+      filter: drop-shadow(0 2px 3px rgba(15,23,42,0.28));
+      transform: rotate(-1.5deg);
+      font-size: 11px;
+      margin-bottom: 6px;
+    }
+    .flex-row {
+      display: flex;
+      gap: 10px;
+      align-items: stretch;
+      margin: 6px 0;
+    }
+    .vertical-box {
+      writing-mode: vertical-rl;
+      border: 1px solid #cbd5e1;
+      background: #fffbeb;
+      padding: 6px;
+      height: 82px;
+      font-size: 12px;
+    }
+    .math-box {
+      flex: 1;
+      background: #fff;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      padding: 8px;
+      font-size: 14px;
+    }
+    table { width: 100%; border-collapse: collapse; margin: 6px 0; font-size: 11px; }
+    th, td { border: 1px solid #94a3b8; padding: 4px 6px; }
+    th { background: #e2e8f0; }
+    fieldset {
+      border: 1.5px solid var(--accent);
+      border-radius: 6px;
+      padding: 8px 10px;
+      margin: 8px 0;
+      background: #fff;
+    }
+    legend { font-weight: 700; color: var(--accent); padding: 0 4px; font-size: 11px; }
+    label { display: block; margin: 4px 0 2px; font-size: 11px; font-weight: 600; }
+    input[type="text"], textarea, select {
+      width: 100%;
+      border: 1px solid #64748b;
+      border-radius: 4px;
+      padding: 4px 6px;
+      font-family: inherit;
+      font-size: 11px;
+      background: #f8fafc;
+    }
+    .editable-box {
+      border: 1.5px dashed #2563eb;
+      background: #eff6ff;
+      padding: 6px 8px;
+      border-radius: 4px;
+      min-height: 28px;
+      font-size: 11px;
+    }
+    details {
+      border: 1px solid #cbd5e1;
+      border-radius: 4px;
+      padding: 4px 8px;
+      margin: 5px 0;
+      background: #f8fafc;
+      font-size: 11px;
+    }
+    summary { cursor: pointer; font-weight: 700; color: #1e40af; }
+    .css-toggle:checked + .css-reveal { display: block; }
+    .css-reveal { display: none; padding: 4px 8px; background: #dcfce7; border-radius: 4px; font-size: 11px; margin-top: 3px; }
+    button {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      border-radius: 4px;
+      padding: 5px 10px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    canvas#pad { border: 1px solid #475569; background: #ffffff; display: block; }
+  </style>
+</head>
+<body>
+  <span class="badge-fx">EPUB 3.3 Extreme Complex &amp; Workbook Probe</span>
+  <h1>Interactive Workbook &amp; Complex Layout Suite</h1>
+
+  <h2>1. Complex Static Tags (Layout, Scripts, MathML, SVG, CSS)</h2>
+  <div class="grid-demo">
+    <div class="grid-cell">CSS Grid Col 1</div>
+    <div class="grid-cell">CSS var() + calc()</div>
+    <div class="grid-cell"><mark>mark</mark> + <kbd>Ctrl+S</kbd></div>
+  </div>
+
+  <div class="flex-row">
+    <div class="vertical-box" lang="ja"><ruby>漢<rt>かん</rt>字<rt>じ</rt></ruby>縦書き</div>
+    <div class="math-box">
+      <math xmlns="http://www.w3.org/1998/Math/MathML" display="inline">
+        <mrow>
+          <mi>x</mi><mo>=</mo>
+          <mfrac>
+            <mrow><mo>-</mo><mi>b</mi><mo>±</mo><msqrt><msup><mi>b</mi><mn>2</mn></msup><mo>-</mo><mn>4</mn><mi>a</mi><mi>c</mi></msqrt></mrow>
+            <mrow><mn>2</mn><mi>a</mi></mrow>
+          </mfrac>
+        </mrow>
+      </math>
+      <div style="margin-top:6px;font-size:11px;">
+        <span lang="hi">देवनागरी: क्ष, ज्ञ, र्, पृष्ठों का लेआउट</span> |
+        <bdi dir="rtl">العربية: اختبار</bdi> |
+        <span id="emoji">👩‍💻</span>
+      </div>
+    </div>
+  </div>
+
+  <svg width="460" height="44" viewBox="0 0 460 44" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="SVG gradient and foreignObject">
+    <defs>
+      <linearGradient id="g1" x1="0" x2="1"><stop offset="0%" stop-color="#1d4ed8"/><stop offset="100%" stop-color="#059669"/></linearGradient>
+    </defs>
+    <rect x="0" y="2" width="460" height="40" rx="6" fill="url(#g1)"/>
+    <foreignObject x="12" y="9" width="436" height="26">
+      <div xmlns="http://www.w3.org/1999/xhtml" style="color:#fff;font-size:12px;font-weight:700;">SVG &lt;foreignObject&gt; HTML-inside-SVG + linearGradient</div>
+    </foreignObject>
+  </svg>
+
+  <table>
+    <caption>Table: rowspan / colspan + progress / meter</caption>
+    <thead><tr><th>Metric</th><th colspan="2">Value &amp; Visual Control</th></tr></thead>
+    <tbody>
+      <tr><td rowspan="2">Score</td><td><progress value="70" max="100">70%</progress></td><td><meter value="0.72" min="0" max="1">0.72</meter></td></tr>
+      <tr><td><del>Old</del> <ins>New</ins></td><td><span style="font-family:monospace;">mono: 0O1lI</span></td></tr>
+    </tbody>
+  </table>
+
+  <h2>2. Writable / Interactive Workbook Tags (User Input &amp; Scripts)</h2>
+  <form id="wb-form" action="#submit">
+    <fieldset>
+      <legend>Student Fill-in-the-Blank Exercise</legend>
+      <label for="stu-name">Text input (&lt;input type="text"&gt;):</label>
+      <input id="stu-name" type="text" placeholder="Type your name here..."/>
+
+      <label for="essay">Essay box (&lt;textarea&gt;):</label>
+      <textarea id="essay" rows="2" placeholder="Write your answer here..."></textarea>
+
+      <label for="choice">Dropdown (&lt;select&gt;):</label>
+      <select id="choice">
+        <optgroup label="Options">
+          <option value="a">Option A — Alpha</option>
+          <option value="b" selected="selected">Option B — Beta</option>
+        </optgroup>
+      </select>
+
+      <div style="margin-top:6px;display:flex;gap:12px;flex-wrap:wrap;font-size:11px;align-items:center;">
+        <span><input type="checkbox" id="chk1" checked="checked"/> Check</span>
+        <span><input type="radio" name="r" id="rad1" checked="checked"/> Radio</span>
+        <span>Range: <input type="range" id="rng1" min="0" max="100" value="65"/></span>
+        <span>Date: <input type="date" id="dt1" value="2026-12-23"/></span>
+        <span>Color: <input type="color" id="clr1" value="#2563eb"/></span>
+      </div>
+
+      <label>Editable block (contenteditable="true"):</label>
+      <div id="ce-box" class="editable-box" contenteditable="true">Click and write notes directly inside this paragraph.</div>
+
+      <div style="margin-top:6px;display:flex;gap:8px;align-items:center;">
+        <button id="grade-btn" type="button">Run JS Quiz Check</button>
+        <span id="quiz-out" style="font-size:11px;font-weight:700;color:#b91c1c;">JS: NOT RUN</span>
+      </div>
+    </fieldset>
+  </form>
+
+  <details id="det-closed">
+    <summary>Closed &lt;details&gt; Answer Key (click to toggle)</summary>
+    <p style="margin:4px 0;">Secret answer: 42.</p>
+  </details>
+  <details id="det-open" open="open">
+    <summary>Open &lt;details open&gt; Hint</summary>
+    <p style="margin:4px 0;">Visible by default.</p>
+  </details>
+
+  <div style="margin:5px 0;font-size:11px;">
+    <input type="checkbox" id="css-acc" class="css-toggle"/> <label for="css-acc" style="display:inline;">Pure-CSS <code>:checked</code> Reveal</label>
+    <div class="css-reveal">Revealed by CSS :checked without JS!</div>
+  </div>
+
+  <div style="display:flex;gap:10px;align-items:center;margin-top:6px;">
+    <div>
+      <div style="font-size:10px;font-weight:600;">&lt;canvas&gt; Sketch Pad</div>
+      <canvas id="pad" width="160" height="44"></canvas>
+    </div>
+    <div style="font-size:11px;">
+      <div>&lt;audio controls&gt; / &lt;video controls&gt;:</div>
+      <audio controls="controls" style="height:26px;width:190px;"></audio>
+    </div>
+  </div>
+
+  <script>
+    document.getElementById('quiz-out').textContent = 'JS: EXECUTED';
+    document.getElementById('quiz-out').style.color = '#15803d';
+    document.getElementById('grade-btn').addEventListener('click', function () {
+      document.getElementById('quiz-out').textContent = 'JS: CLICKED OK';
+    });
+    const ctx = document.getElementById('pad').getContext('2d');
+    ctx.fillStyle = '#dbeafe'; ctx.fillRect(0, 0, 160, 44);
+    ctx.strokeStyle = '#1d4ed8'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(12, 32); ctx.bezierCurveTo(50, 6, 110, 38, 148, 14); ctx.stroke();
+    ctx.fillStyle = '#0f172a'; ctx.font = '10px sans-serif'; ctx.fillText('JS canvas ink', 46, 39);
+  </script>
+</body>
+</html>
