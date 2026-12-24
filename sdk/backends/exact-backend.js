@@ -72,6 +72,29 @@ function sanitizeRichText(html) {
   return escapeHtml(raw).replace(/\n/g, '<br>');
 }
 
+const INK_STROKE_OPTS = Object.freeze({
+  thinning: 0.5,
+  smoothing: 0.5,
+  streamline: 0.5,
+  simulatePressure: false,
+});
+
+function computeInkPathD(stroke, pageW, pageH) {
+  if (!stroke?.pts?.length) return '';
+  const ptsPx = stroke.pts.map(([u, v, p]) => [u * pageW, v * pageH, p ?? 0.5]);
+  const sizePx = Math.max(1.5, (stroke.widthNorm || 0.006) * pageW);
+  return getSvgPathFromStroke(getStroke(ptsPx, { size: sizePx, ...INK_STROKE_OPTS }));
+}
+
+function serializeStroke(stroke) {
+  return {
+    id: stroke.id,
+    color: stroke.color,
+    widthNorm: stroke.widthNorm,
+    pts: stroke.pts,
+  };
+}
+
 function getSvgPathFromStroke(stroke) {
   if (!stroke.length) return '';
   const d = stroke.reduce(
@@ -1412,7 +1435,7 @@ export class ExactEpubReader {
       }
     });
 
-    const endInteraction = () => {
+    const endInteraction = (e) => {
       const pi = getPageIdx();
       if (this._selecting) {
         if (this._selRaf) {
@@ -1431,6 +1454,11 @@ export class ExactEpubReader {
       if (this.activeShape) {
         if (this._shapeRaf) { cancelAnimationFrame(this._shapeRaf); this._shapeRaf = 0; }
         const shape = this.activeShape;
+        if (e?.type === 'pointerup') {
+          const pt = toPagePt(e);
+          shape.x1 = pt.u;
+          shape.y1 = shape.kind === 'underline' ? shape.y0 : pt.v;
+        }
         this.activeShape = null;
         this.activeShapeEl = null;
         this._renderInkOnPage(pi);
@@ -1445,6 +1473,18 @@ export class ExactEpubReader {
     interactionLayer.addEventListener('pointercancel', endInteraction);
 
     // Ink wrap: freehand pen using coalesced pointer events in page units + O(1) rAF path updates
+    // Capture-time micro-jitter filter keeps preview & committed stroke 100% identical (no post-confirm reshaping!).
+    const appendStrokePt = (stroke, pt, carryPressure = false) => {
+      const pts = stroke.pts;
+      const prev = pts[pts.length - 1];
+      const nextP = carryPressure && prev ? prev[2] : pt.p;
+      if (prev && Math.hypot(pt.u - prev[0], pt.v - prev[1]) < 0.0002 && Math.abs(nextP - prev[2]) <= 0.05) {
+        return false;
+      }
+      pts.push([pt.u, pt.v, nextP]);
+      return true;
+    };
+
     inkWrap.addEventListener('pointerdown', (e) => {
       if (this.tool !== 'pen') return;
       e.preventDefault();
@@ -1467,10 +1507,11 @@ export class ExactEpubReader {
       if (!this.activeStroke || this.tool !== 'pen') return;
       const pi = getPageIdx();
       const events = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [e];
+      let added = false;
       for (const ev of events) {
-        const pt = toPagePt(ev);
-        this.activeStroke.pts.push([pt.u, pt.v, pt.p]);
+        if (appendStrokePt(this.activeStroke, toPagePt(ev), false)) added = true;
       }
+      if (!added) return;
       // Invalidate active stroke cache and update ONLY that single <path> inside rAF (60fps!)
       this.activeStroke._cachedD = '';
       if (!this._inkRaf) {
@@ -1480,51 +1521,36 @@ export class ExactEpubReader {
           const pathEl = this.activeStrokeEl;
           if (pathEl) {
             const { width: W, height: H } = this._getPageSize(pi);
-            const ptsPx = this.activeStroke.pts.map(([u, v, p]) => [u * W, v * H, p ?? 0.5]);
-            const sizePx = Math.max(1.5, (this.activeStroke.widthNorm || 0.006) * W);
-            const outline = getStroke(ptsPx, {
-              size: sizePx, thinning: 0.5, smoothing: 0.5, streamline: 0.5, simulatePressure: false,
-            });
-            pathEl.setAttribute('d', getSvgPathFromStroke(outline));
+            pathEl.setAttribute('d', computeInkPathD(this.activeStroke, W, H));
           } else {
             this._renderInkOnPage(pi);
           }
         });
       }
     });
-    const endStroke = () => {
+    const endStroke = (e) => {
       if (!this.activeStroke) return;
       if (this._inkRaf) { cancelAnimationFrame(this._inkRaf); this._inkRaf = 0; }
       const pi = getPageIdx();
       const stroke = this.activeStroke;
+      // Include final pointerup position without adding a pressure-release blob on styluses.
+      if (e?.type === 'pointerup') {
+        const carryPressure = !(typeof e.pressure === 'number' && e.pressure > 0);
+        appendStrokePt(stroke, toPagePt(e), carryPressure);
+      }
       this.activeStroke = null;
       this.activeStrokeEl = null;
-      // Simplify dense ink polylines via Rust/WASM Ramer-Douglas-Peucker when loaded
-      if (_rustWasmMod && typeof _rustWasmMod.mode2_simplify_stroke_rdp === 'function' && stroke.pts.length > 6) {
-        try {
-          const flat = new Float64Array(stroke.pts.length * 3);
-          for (let i = 0; i < stroke.pts.length; i++) {
-            flat[i * 3] = stroke.pts[i][0];
-            flat[i * 3 + 1] = stroke.pts[i][1];
-            flat[i * 3 + 2] = stroke.pts[i][2];
-          }
-          const simp = _rustWasmMod.mode2_simplify_stroke_rdp(flat, 0.0008);
-          if (simp.length >= 6 && simp.length < flat.length) {
-            const nextPts = [];
-            for (let i = 0; i < simp.length; i += 3) {
-              nextPts.push([+simp[i].toFixed(5), +simp[i + 1].toFixed(5), +simp[i + 2].toFixed(3)]);
-            }
-            stroke.pts = nextPts;
-          }
-        } catch {
-          // keep raw pts
-        }
-      }
-      stroke._cachedD = '';
+      // Do NOT run post-confirm RDP simplification on stroke.pts: removing control points
+      // changes perfect-freehand's streamline/smoothing curve immediately after release.
+      // Lock the exact SVG path computed from the raw captured points so preview === commit === zoom === reload.
+      const { width: W, height: H } = this._getPageSize(pi);
+      stroke._cachedD = computeInkPathD(stroke, W, H);
+      stroke._cachedW = W;
+      stroke._cachedH = H;
       this._renderInkOnPage(pi);
       this._refreshThumbOverlay(pi);
       this._persistAnnotationsLocal();
-      this._saveAnnotationServer('ink', pi, {}, stroke);
+      this._saveAnnotationServer('ink', pi, {}, serializeStroke(stroke));
       this._emitChange();
     };
     inkWrap.addEventListener('pointerup', endStroke);
@@ -2544,16 +2570,7 @@ export class ExactEpubReader {
       if (!s.pts || !s.pts.length) continue;
       let d = s._cachedD;
       if (!d || s._cachedW !== W || s._cachedH !== H) {
-        const ptsPx = s.pts.map(([u, v, p]) => [u * W, v * H, p ?? 0.5]);
-        const sizePx = Math.max(1.5, (s.widthNorm || 0.006) * W);
-        const outline = getStroke(ptsPx, {
-          size: sizePx,
-          thinning: 0.5,
-          smoothing: 0.5,
-          streamline: 0.5,
-          simulatePressure: false,
-        });
-        d = getSvgPathFromStroke(outline);
+        d = computeInkPathD(s, W, H);
         if (s !== this.activeStroke) {
           s._cachedD = d;
           s._cachedW = W;
@@ -2768,7 +2785,9 @@ export class ExactEpubReader {
   _persistAnnotationsLocal() {
     try {
       const obj = { strokes: {}, shapes: {}, highlights: {}, notes: [], bookmarks: [] };
-      for (const [pg, s] of this.strokesByPage.entries()) obj.strokes[pg] = s;
+      for (const [pg, s] of this.strokesByPage.entries()) {
+        obj.strokes[pg] = s.map(serializeStroke);
+      }
       for (const [pg, s] of this.shapesByPage.entries()) obj.shapes[pg] = s;
       for (const [pg, h] of this.highlightsByPage.entries()) obj.highlights[pg] = h;
       obj.notes = this.annotations.filter((a) => !a.deleted && a.kind === 'note');

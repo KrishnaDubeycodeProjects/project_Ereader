@@ -379,7 +379,9 @@ Locally `mode2-poc/artifacts/` now indexes **23 books** (all re-rendered cleanly
 | `z: 7` | `.exact-ink-wrap` / `.exact-ink-layer` | `<svg viewBox="0 0 W H" preserveAspectRatio="xMidYMid meet">` **above** forms; `pointer-events: none` outside Pen mode. |
 | `z: 8` | `.exact-watermark` | Forensic session watermark footer (`pointer-events: none`). |
 
-- **Zero-deformation O(1) drawing:** `preserveAspectRatio="xMidYMid meet"` locks shape aspect ratios across zoom (verified ellipse ratio **`2.024 → 2.024`**, `0.000` drift at `200%`). Completed strokes cache `_cachedD`/`_cachedW`/`_cachedH` for `O(1)` redraws; active drags throttle via `requestAnimationFrame` updating only the active SVG node.
+- **Zero-deformation O(1) drawing & exact commit parity:** `preserveAspectRatio="xMidYMid meet"` locks shape aspect ratios across zoom (verified ellipse ratio **`2.024 → 2.024`**, `0.000` drift at `200%`). Completed strokes cache `_cachedD`/`_cachedW`/`_cachedH` for `O(1)` redraws; active drags throttle via `requestAnimationFrame` updating only the active SVG node.
+  - **Post-confirm reshaping fix (`sdk/backends/exact-backend.js`):** Previously `endStroke()` ran `mode2_simplify_stroke_rdp(flat, 0.0008)` on `pointerup`, dropping control points and visibly morphing `perfect-freehand`'s streamlined curve after release (and leaking `_cachedD` into `localStorage`/server JSON payloads). Removed post-confirm mutation, added a shared `computeInkPathD()` / `INK_STROKE_OPTS` helper, added capture-time micro-jitter filtering (`< 0.0002` normalized distance & `<= 0.05` pressure delta), captured final `pointerup` coordinates (preserving stylus drag pressure on release), locked `_cachedD` on commit, and stripped `_cached*` via `serializeStroke()` before persistence.
+  - **Verified (`tests/verify-drawing-parity.mjs`):** Pen freehand `<path d="...">` (`8,646` chars, `37` pts) matched **100% byte-for-byte** before `pointerup` === after `pointerup` === after `200%` zoom === after full page reload; `Rect`, `Oval`, and `Line` attributes matched identically; zero `_cachedD` leak.
 
 ### Chapter 24 — Generalized Text, Hyperlinks, Deep Links, Search & Live Thumbnails
 - **CJK/Thai segmentation & vertical Japanese:** `Intl.Segmenter(lang, { granularity: 'word' })` + `wm: "vertical-rl" | "vertical-lr"` column sorting (right→left, top→bottom) + X-weighted `_hitTestCluster()`.
@@ -409,7 +411,7 @@ Locally `mode2-poc/artifacts/` now indexes **23 books** (all re-rendered cleanly
 
 ## Part VI — Open-KFX Hybrid Final Architecture & Research Benchmarks (Chapters 27–28)
 
-> **Status:** Companion workspace built and verified outside this repo at `../open-kfx/` (`MIT OR Apache-2.0`, zero Chromium at runtime) and `../hayro-pdf-poc/`. **Do not delete `plan-d/`** — `plan-d/crates/epub-core` is the shared pure-Rust core for Mode 2 and `open-kfx`, and Plan D remains the EU European Accessibility Act (June 28, 2025) accessible reflow fallback.
+> **Status:** Consolidated directly inside this repo at [`open-kfx/`](file:///c:/Users/Krishana%20dubey/webassembly-examples/pro/open-kfx/Cargo.toml) (`MIT OR Apache-2.0`, self-contained relative paths to `../plan-d/crates/epub-core`, `../src/font.ttf`, and `../src/font-bold.ttf`, zero hardcoded host paths; `open-kfx/target/` and `open-kfx/data/` gitignored). Previously built and E2E verified from the sibling `../open-kfx/` workspace; `../hayro-pdf-poc/` holds the initial comparison POC. **Do not delete `plan-d/`** — `plan-d/crates/epub-core` is the shared pure-Rust core for Mode 2 and `open-kfx`, and Plan D remains the EU European Accessibility Act (June 28, 2025) accessible reflow fallback.
 
 ### Chapter 27 — From Mode 2 (PDF.js) to Open-KFX Hybrid (Kindle-Style Vector SVG + Parley Reflow)
 

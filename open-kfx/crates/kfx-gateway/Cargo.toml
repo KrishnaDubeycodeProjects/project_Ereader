@@ -1,0 +1,20 @@
+[package]
+name = "kfx-gateway"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+book-ir = { path = "../book-ir" }
+epub-core = { path = "../../../plan-d/crates/epub-core" }
+svg-protect = { path = "../svg-protect" }
+reflow-ir = { path = "../reflow-ir" }
+axum = "0.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "fs", "signal"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+hmac = "0.12"
+sha2 = "0.10"
+hex = "0.4"
+rand = "0.8"
+tower-http = { version = "0.6", features = ["limit"] }

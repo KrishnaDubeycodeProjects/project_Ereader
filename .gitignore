@@ -11,3 +11,5 @@ Thumbs.db
 mode2-poc/artifacts/
 mode2-poc/corpus/
 mode2-poc/data/
+open-kfx/target/
+open-kfx/data/

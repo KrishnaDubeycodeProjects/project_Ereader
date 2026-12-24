@@ -76,7 +76,9 @@ Jab koi EPUB reader sirf user ke browser DOM par depend karta hai (`epub.js`, `f
 | `z: 7` | `.exact-ink-wrap` / `.exact-ink-layer` | `<svg viewBox="0 0 W H" preserveAspectRatio="xMidYMid meet">` forms ke **upar**; `pointer-events: none` outside Pen mode. |
 | `z: 8` | `.exact-watermark` | Forensic session watermark footer (`pointer-events: none`). |
 
-- **O(1) Zero-Deformation Drawing:** `preserveAspectRatio="xMidYMid meet"` se ellipse aspect ratio zoom par lock raha (**`2.024 → 2.024`**, `0.000` drift at `200%`). Completed strokes cache `_cachedD`/`_cachedW`/`_cachedH`; active strokes/shapes `rAF` throttle use karte hain.
+- **O(1) Zero-Deformation Drawing + Exact Commit Parity:** `preserveAspectRatio="xMidYMid meet"` se ellipse aspect ratio zoom par lock raha (**`2.024 → 2.024`**, `0.000` drift at `200%`). Completed strokes cache `_cachedD`/`_cachedW`/`_cachedH`; active strokes/shapes `rAF` throttle use karte hain.
+  - **Confirm ke baad shape change hone ka bug fixed (`sdk/backends/exact-backend.js`):** Pehle `pointerup` par `mode2_simplify_stroke_rdp(flat, 0.0008)` points delete karke `perfect-freehand` curve ko release ke baad morph kar deta tha (aur `_cachedD` `localStorage`/server payload mein leak hota tha). Ab post-confirm RDP mutation hata diya, shared `computeInkPathD()` / `INK_STROKE_OPTS` helper lagaya, micro-jitter capture ke waqt hi filter hota hai (`< 0.0002`), final `pointerup` point (bina pressure blob ke) capture hota hai, aur `serializeStroke()` `_cached*` ko save se pehle strip karta hai.
+  - **Verified (`tests/verify-drawing-parity.mjs`):** Pen path (`8,646` chars, `37` pts) **100% byte-for-byte identical** raha: release se pehle === release ke baad === `200%` zoom ke baad === full reload ke baad! `Rect`, `Oval`, aur `Line` bhi 100% identical.
 
 ### 3. Generalized Text, Hyperlinks, Deep Links, Search & Live Thumbnails
 - **CJK/Thai + vertical Japanese:** `Intl.Segmenter(lang, { granularity: 'word' })` + `vertical-rl`/`vertical-lr` column sorting (right→left, top→bottom) + X-weighted `_hitTestCluster()`.
@@ -101,7 +103,7 @@ Jab koi EPUB reader sirf user ke browser DOM par depend karta hai (`epub.js`, `f
 
 ## Part V — Final Open-KFX Hybrid Architecture (Zero-Chromium Runtime + Vector SVG + Parley Reflow)
 
-> **Status:** Companion pure-Rust workspace `../open-kfx/` (`MIT OR Apache-2.0`) aur `../hayro-pdf-poc/` build aur E2E verify ho chuke hain. **`plan-d/` ko delete mat karna** — uska `epub-core` crate Mode 2 aur `open-kfx` dono mein share hota hai, aur Plan D EU European Accessibility Act (June 28, 2025) ke accessible reflow fallback ke liye zaroori hai.
+> **Status:** Ab [`open-kfx/`](file:///c:/Users/Krishana%20dubey/webassembly-examples/pro/open-kfx/Cargo.toml) (`MIT OR Apache-2.0`) seedha isi repo ke andar self-contained hai (portable relative paths `../plan-d/crates/epub-core`, `../src/font.ttf`, zero hardcoded Windows paths; `target/` & `data/` gitignored). Build & E2E verification sibling `../open-kfx/` release build se complete hui thi. **`plan-d/` ko delete mat karna** — uska `epub-core` crate Mode 2 aur `open-kfx` dono mein share hota hai, aur Plan D EU European Accessibility Act (June 28, 2025) ke accessible reflow fallback ke liye zaroori hai.
 
 ### 1. Engine Comparison — Kaunsa Final Choose Kiya?
 - **Mode 2 + Open-KFX Hybrid (FINAL):** Chromium sirf **ek baar offline ingest** par chalta hai → `pages/NNNN.pdf` → pure-Rust `hayro-svg` `<defs>`/`<use>` SVG banata hai. **Runtime reader servers par Zero Chromium!** Har browser par infinite-sharp vector output, zero `16.7 MP` iOS canvas cap, aur commercial-safe `MIT OR Apache-2.0` license.

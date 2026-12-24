@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Open-KFX Reader — Pure-Rust Protected Vector SVG + Parley/HarfRust Reflow</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font: 13px/1.4 system-ui, -apple-system, Segoe UI, sans-serif; background: #e7e5de; color: #0f172a; overflow: hidden; }
+  body { display: flex; flex-direction: column; }
+  header {
+    height: 44px; flex-shrink: 0; display: flex; align-items: center; gap: 6px; padding: 0 10px;
+    background: #0f172a; color: #f8fafc; border-bottom: 1px solid #1e293b; overflow-x: auto;
+  }
+  .brand { font-weight: 800; font-size: 13px; color: #93c5fd; white-space: nowrap; margin-right: 4px; }
+  .sep { width: 1px; height: 20px; background: #334155; flex-shrink: 0; }
+  header button, header select, header input {
+    height: 28px; border-radius: 5px; border: 1px solid #334155; background: #1e293b; color: #f8fafc;
+    font: inherit; font-size: 12px; padding: 0 8px;
+  }
+  header button { cursor: pointer; white-space: nowrap; }
+  header button:hover { background: #334155; }
+  header button.active { background: #2563eb; border-color: #3b82f6; }
+  #search-in { width: 120px; }
+  .pill { font-size: 11px; color: #cbd5e1; white-space: nowrap; padding: 0 4px; }
+  .spacer { flex: 1; }
+  .badge { font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 999px; background: #065f46; color: #a7f3d0; white-space: nowrap; }
+
+  main { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; align-items: center; padding: 16px; gap: 10px; }
+  .info {
+    max-width: 720px; width: 100%; font-size: 11.5px; background: #eff6ff; border: 1px solid #93c5fd; color: #1e3a8a;
+    padding: 6px 10px; border-radius: 6px;
+  }
+  .stage {
+    position: relative; background: #fff; box-shadow: 0 4px 18px rgba(15,23,42,0.22); border-radius: 2px;
+    user-select: none; -webkit-user-select: none; flex-shrink: 0;
+  }
+  .stage img { display: block; width: 100%; height: 100%; pointer-events: none; -webkit-user-drag: none; }
+  .hl-layer, .sel-layer, .hit-layer { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .hl-layer { z-index: 2; pointer-events: none; mix-blend-mode: multiply; }
+  .sel-layer { z-index: 3; pointer-events: none; opacity: 0.30; }
+  .sel-rect { position: absolute; background: #2563eb; border-radius: 1px; }
+  .hl-rect { position: absolute; background: rgba(250, 204, 21, 0.55); border-radius: 2px; }
+  .hit-layer { z-index: 4; cursor: text; }
+  .wm {
+    position: absolute; bottom: 4px; left: 0; right: 0; text-align: center;
+    font: 9.5px/1 Consolas, monospace; color: rgba(100,116,139,0.55); pointer-events: none; z-index: 5;
+  }
+
+  .reflow-card {
+    background: #fcfaf5; box-shadow: 0 4px 18px rgba(15,23,42,0.2); border-radius: 4px;
+    padding: 20px 24px; color: #0f172a; font-family: Georgia, "Noto Serif", serif;
+  }
+  .reflow-line { white-space: pre; line-height: 1.42; }
+  .toast {
+    position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%);
+    background: #0f172a; color: #fff; padding: 7px 14px; border-radius: 999px; font-size: 12px;
+    box-shadow: 0 4px 14px rgba(0,0,0,0.3); opacity: 0; pointer-events: none; transition: opacity 0.16s ease;
+  }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+  <header>
+    <span class="brand">Open-KFX</span>
+    <span class="badge">Zero Chromium • Rust</span>
+    <select id="book-sel"></select>
+    <div class="sep"></div>
+    <button id="mode-svg" class="active">Protected SVG</button>
+    <button id="mode-reflow">Parley Reflow</button>
+    <div class="sep"></div>
+    <button id="prev-btn">←</button>
+    <span id="page-lbl" class="pill">0 / 0</span>
+    <button id="next-btn">→</button>
+    <div class="sep"></div>
+    <button id="zout">−</button>
+    <span id="zoom-lbl" class="pill">100%</span>
+    <button id="zin">+</button>
+    <div class="sep"></div>
+    <input id="search-in" type="search" placeholder="Server search…"/>
+    <button id="copy-btn" title="Request server-gated copy (checks Rust quota)">Copy Selection</button>
+    <div class="spacer"></div>
+    <span id="quota-lbl" class="pill">Quota: —</span>
+  </header>
+
+  <main>
+    <div id="info" class="info">Loading Open-KFX zero-Chromium Rust gateway…</div>
+    <div id="stage" class="stage">
+      <img id="svg-img" alt="Protected Vector SVG Page"/>
+      <div id="hl-layer" class="hl-layer"></div>
+      <div id="sel-layer" class="sel-layer"></div>
+      <div id="hit-layer" class="hit-layer"></div>
+      <div id="wm" class="wm"></div>
+    </div>
+    <div id="reflow-card" class="reflow-card" style="display:none;"></div>
+  </main>
+
+  <div id="toast" class="toast"></div>
+
+<script>
+const bookSel = document.getElementById('book-sel');
+const stage = document.getElementById('stage');
+const svgImg = document.getElementById('svg-img');
+const hlLayer = document.getElementById('hl-layer');
+const selLayer = document.getElementById('sel-layer');
+const hitLayer = document.getElementById('hit-layer');
+const wmEl = document.getElementById('wm');
+const reflowCard = document.getElementById('reflow-card');
+const infoEl = document.getElementById('info');
+const pageLbl = document.getElementById('page-lbl');
+const zoomLbl = document.getElementById('zoom-lbl');
+const quotaLbl = document.getElementById('quota-lbl');
+const toastEl = document.getElementById('toast');
+
+let manifest = null;
+let geom = null;
+let pageIdx = 0;
+let zoom = 1.0;
+let mode = 'svg';
+let fontSize = 18;
+let selectedIndices = [];
+let dragStart = null;
+let searchHits = [];
+let toastTimer = null;
+
+function toast(msg) {
+  toastEl.textContent = msg;
+  toastEl.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2200);
+}
+
+function updateQuota(q) {
+  if (!q) return;
+  quotaLbl.textContent = `Quota: ${q.remaining}/${q.limit}`;
+}
+
+function renderSelRects() {
+  selLayer.innerHTML = '';
+  if (!geom || !selectedIndices.length) return;
+  const set = new Set(selectedIndices);
+  for (const w of geom.words) {
+    if (!set.has(w.idx)) continue;
+    const d = document.createElement('div');
+    d.className = 'sel-rect';
+    d.style.cssText = `left:${w.bbox[0]*100}%;top:${w.bbox[1]*100}%;width:${w.bbox[2]*100}%;height:${w.bbox[3]*100}%;`;
+    selLayer.appendChild(d);
+  }
+}
+
+function renderHlRects() {
+  hlLayer.innerHTML = '';
+  for (const h of searchHits) {
+    if (h.page_index !== pageIdx) continue;
+    const d = document.createElement('div');
+    d.className = 'hl-rect';
+    d.style.cssText = `left:${h.bbox[0]*100}%;top:${h.bbox[1]*100}%;width:${h.bbox[2]*100}%;height:${h.bbox[3]*100}%;`;
+    hlLayer.appendChild(d);
+  }
+}
+
+function nearestWord(u, v) {
+  if (!geom || !geom.words.length) return -1;
+  let best = -1, bestD = Infinity;
+  for (const w of geom.words) {
+    const cx = w.bbox[0] + w.bbox[2] * 0.5;
+    const cy = w.bbox[1] + w.bbox[3] * 0.5;
+    const dx = u - cx, dy = (v - cy) * 2.2;
+    const d = dx * dx + dy * dy;
+    if (d < bestD) { bestD = d; best = w.idx; }
+  }
+  return best;
+}
+
+hitLayer.addEventListener('pointerdown', (e) => {
+  if (!geom) return;
+  hitLayer.setPointerCapture(e.pointerId);
+  const r = hitLayer.getBoundingClientRect();
+  dragStart = nearestWord((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
+  selectedIndices = dragStart >= 0 ? [dragStart] : [];
+  renderSelRects();
+});
+hitLayer.addEventListener('pointermove', (e) => {
+  if (dragStart === null || dragStart < 0 || !geom) return;
+  const r = hitLayer.getBoundingClientRect();
+  const cur = nearestWord((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
+  if (cur < 0) return;
+  const a = Math.min(dragStart, cur), b = Math.max(dragStart, cur);
+  selectedIndices = [];
+  for (let i = a; i <= b; i++) selectedIndices.push(i);
+  renderSelRects();
+});
+hitLayer.addEventListener('pointerup', () => { dragStart = null; });
+
+async function doCopy() {
+  if (!manifest || !selectedIndices.length) { toast('Drag across words first'); return; }
+  const res = await fetch(`/api/books/${encodeURIComponent(manifest.bookId)}/events/copy`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ page: pageIdx, wordIndices: selectedIndices }),
+  });
+  const data = await res.json();
+  updateQuota(data);
+  if (!res.ok || !data.allowed) {
+    toast(`Copy blocked (${data.reason || res.status}, ${data.remaining ?? 0} left)`);
+    return;
+  }
+  try { await navigator.clipboard.writeText(data.text); } catch {}
+  toast(`Server copied ${data.text.length} chars (${data.remaining} left)`);
+}
+
+async function renderCurrent() {
+  if (!manifest) return;
+  pageLbl.textContent = `${pageIdx + 1} / ${manifest.pageCount}`;
+  if (mode === 'svg') {
+    stage.style.display = 'block';
+    reflowCard.style.display = 'none';
+    const pm = manifest.pages[pageIdx];
+    stage.style.width = `${Math.round(pm.widthPx * zoom)}px`;
+    stage.style.height = `${Math.round(pm.heightPx * zoom)}px`;
+    zoomLbl.textContent = `${Math.round(zoom * 100)}%`;
+    svgImg.src = pm.svgUrl;
+    wmEl.textContent = manifest.watermark || '';
+    selectedIndices = [];
+    renderSelRects();
+    const gRes = await fetch(pm.geomUrl);
+    geom = gRes.ok ? await gRes.json() : null;
+    renderHlRects();
+    infoEl.textContent = `Track B (Protected Vector SVG): ${geom ? geom.words.length : 0} bbox-only coordinates delivered (0 plaintext words in network payload). Each session gets randomized <defs> glyph IDs.`;
+  } else {
+    stage.style.display = 'none';
+    reflowCard.style.display = 'block';
+    const mw = Math.round(440 * Math.min(1.8, Math.max(0.65, zoom)));
+    zoomLbl.textContent = `${fontSize}px`;
+    reflowCard.style.width = `${mw + 48}px`;
+    const r = await fetch(`/api/books/${encodeURIComponent(manifest.bookId)}/reflow?page=${pageIdx}&fontSize=${fontSize}&width=${mw}`);
+    const data = await r.json();
+    reflowCard.dir = data.dir || 'ltr';
+    reflowCard.innerHTML = '';
+    for (const ln of data.reflow.lines) {
+      const div = document.createElement('div');
+      div.className = 'reflow-line';
+      div.style.fontSize = `${fontSize}px`;
+      div.textContent = ln.text;
+      reflowCard.appendChild(div);
+    }
+    infoEl.textContent = `Track A (KFX-Style Reflow via ${data.engine}): ${data.reflow.line_count} lines at ${fontSize}px / ${mw}px width — shaped once in pure Rust (zero Chromium!).`;
+  }
+}
+
+async function openBook(bookId) {
+  const res = await fetch(`/api/books/${encodeURIComponent(bookId)}/manifest`);
+  manifest = await res.json();
+  pageIdx = 0;
+  searchHits = [];
+  updateQuota(manifest.copyQuota);
+  await renderCurrent();
+}
+
+async function init() {
+  const res = await fetch('/api/books');
+  const data = await res.json();
+  bookSel.innerHTML = '';
+  for (const b of data.books) {
+    const o = document.createElement('option');
+    o.value = b.bookId;
+    o.textContent = `${b.bookId} (${b.pageCount}p)`;
+    bookSel.appendChild(o);
+  }
+  if (data.books.length) await openBook(data.books[0].bookId);
+}
+
+bookSel.onchange = () => openBook(bookSel.value);
+document.getElementById('prev-btn').onclick = () => { if (manifest && pageIdx > 0) { pageIdx--; renderCurrent(); } };
+document.getElementById('next-btn').onclick = () => { if (manifest && pageIdx < manifest.pageCount - 1) { pageIdx++; renderCurrent(); } };
+document.getElementById('zin').onclick = () => {
+  if (mode === 'svg') zoom = Math.min(6, +(zoom + 0.25).toFixed(2));
+  else fontSize = Math.min(36, fontSize + 2);
+  renderCurrent();
+};
+document.getElementById('zout').onclick = () => {
+  if (mode === 'svg') zoom = Math.max(0.5, +(zoom - 0.25).toFixed(2));
+  else fontSize = Math.max(12, fontSize - 2);
+  renderCurrent();
+};
+document.getElementById('mode-svg').onclick = (e) => {
+  mode = 'svg';
+  e.currentTarget.classList.add('active');
+  document.getElementById('mode-reflow').classList.remove('active');
+  renderCurrent();
+};
+document.getElementById('mode-reflow').onclick = (e) => {
+  mode = 'reflow';
+  e.currentTarget.classList.add('active');
+  document.getElementById('mode-svg').classList.remove('active');
+  renderCurrent();
+};
+document.getElementById('copy-btn').onclick = doCopy;
+document.getElementById('search-in').addEventListener('keydown', async (e) => {
+  if (e.key !== 'Enter' || !manifest) return;
+  const q = e.currentTarget.value.trim();
+  const r = await fetch(`/api/books/${encodeURIComponent(manifest.bookId)}/search?q=${encodeURIComponent(q)}`);
+  const data = await r.json();
+  searchHits = data.hits || [];
+  if (searchHits.length) pageIdx = searchHits[0].page_index;
+  renderCurrent();
+  toast(`${data.count} hit(s) for "${q}"`);
+});
+window.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && selectedIndices.length) {
+    e.preventDefault();
+    doCopy();
+  }
+});
+init();
+</script>
+</body>
+</html>

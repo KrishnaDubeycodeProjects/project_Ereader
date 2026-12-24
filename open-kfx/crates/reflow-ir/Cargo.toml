@@ -1,0 +1,9 @@
+[package]
+name = "reflow-ir"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+parley = "0.14.0"
+serde = { version = "1.0", features = ["derive"] }
