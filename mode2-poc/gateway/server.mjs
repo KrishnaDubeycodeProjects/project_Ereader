@@ -42,6 +42,7 @@ const ROOT_DIR = path.resolve(__dirname, '..', '..');
 const DEFAULT_ARTIFACTS_DIR = path.join(ROOT_DIR, 'mode2-poc', 'artifacts');
 const DEFAULT_DATA_FILE = path.join(ROOT_DIR, 'mode2-poc', 'data', 'state.json');
 const PORT = Number(process.env.PORT || 4173);
+const OPEN_KFX_URL = String(process.env.OPEN_KFX_URL || 'http://127.0.0.1:4192').replace(/\/+$/, '');
 const DEFAULT_TTL_SEC = Number(process.env.GATEWAY_TTL_SEC || 300);
 const DEFAULT_SECRET = process.env.GATEWAY_SECRET || crypto.randomBytes(32).toString('hex');
 const MAX_BODY_BYTES = 64 * 1024;
@@ -1747,6 +1748,166 @@ export function createGatewayServer(options = {}) {
           'X-Content-Type-Options': 'nosniff',
         });
         res.end(md);
+        return;
+      }
+
+      // 14b. Unified System Status (Mode 2 PDF + Open-KFX SVG + Parley Reflow + Plan D A11y + epub-core WASM)
+      if (pathname === '/api/system/status' && method === 'GET') {
+        let kfxOnline = false;
+        let kfxBooks = [];
+        let kfxEngine = null;
+        try {
+          const ac = new AbortController();
+          const t = setTimeout(() => ac.abort(), 900);
+          const r = await fetch(`${OPEN_KFX_URL}/api/books`, { signal: ac.signal });
+          clearTimeout(t);
+          if (r.ok) {
+            const j = await r.json();
+            kfxOnline = true;
+            kfxBooks = (j.books || []).map((b) => b.bookId).filter(Boolean);
+            kfxEngine = j.engine || 'rust-axum-open-kfx';
+          }
+        } catch {
+          kfxOnline = false;
+        }
+        return sendJson(res, 200, {
+          system: 'unified-ereader-v1',
+          origin: `http://127.0.0.1:${PORT}`,
+          engines: {
+            mode2Pdf: {
+              online: true,
+              books: listBooks().length,
+              role: 'Primary vector PDF.js + full 8-layer SDK',
+            },
+            openKfxSvg: {
+              online: kfxOnline,
+              engine: kfxEngine || 'rust-axum-open-kfx',
+              upstream: OPEN_KFX_URL,
+              books: kfxBooks,
+              role: 'Zero-Chromium protected <defs>/<use> SVG (<text>=0)',
+            },
+            parleyReflow: {
+              online: kfxOnline,
+              engine: 'parley 0.14 + harfrust 0.16',
+              role: 'Deterministic live reflow (shape once, break cheaply)',
+            },
+            planDDom: {
+              online: true,
+              role: 'EU EAA (June 2025) accessible reflow fallback + shared epub-core',
+            },
+            epubCoreWasm: {
+              online: gatewayWasmReady,
+              role: 'Shared Rust/WASM security, quota, grading & SM-2',
+            },
+          },
+        });
+      }
+
+      // 14c. Same-origin reverse proxy to Open-KFX Rust gateway (/api/kfx/* -> OPEN_KFX_URL/*)
+      if (pathname === '/api/kfx' || pathname.startsWith('/api/kfx/')) {
+        const subPath = pathname.slice('/api/kfx'.length) || '/';
+        if (containsPrivateSegment(subPath) || /\/private(\/|$)/i.test(subPath)) {
+          return sendTextError(res, 404, 'not_found');
+        }
+        let upstreamUrl;
+        try {
+          upstreamUrl = new URL(`${subPath}${parsedUrl.search}`, OPEN_KFX_URL);
+        } catch {
+          return sendTextError(res, 400, 'bad_proxy_path');
+        }
+        const rawBody = (method === 'POST' || method === 'PUT' || method === 'PATCH')
+          ? await new Promise((resolve, reject) => {
+            const chunks = [];
+            let total = 0;
+            req.on('data', (c) => {
+              total += c.length;
+              if (total > MAX_BODY_BYTES) {
+                reject(Object.assign(new Error('payload_too_large'), { status: 413 }));
+                req.destroy();
+                return;
+              }
+              chunks.push(c);
+            });
+            req.on('end', () => resolve(Buffer.concat(chunks)));
+            req.on('error', reject);
+          }).catch((err) => {
+            if (err?.status === 413) { sendTextError(res, 413, 'payload_too_large'); return null; }
+            sendTextError(res, 400, 'bad_request');
+            return null;
+          })
+          : null;
+        if (rawBody === null && (method === 'POST' || method === 'PUT' || method === 'PATCH')) return;
+
+        const isManifestJson = method === 'GET' && /^\/api\/books\/[a-zA-Z0-9._-]+\/manifest$/.test(subPath);
+        const fwdHeaders = {};
+        if (req.headers['content-type']) fwdHeaders['content-type'] = req.headers['content-type'];
+        if (req.headers.cookie) fwdHeaders.cookie = req.headers.cookie;
+        if (rawBody) fwdHeaders['content-length'] = String(rawBody.length);
+
+        await new Promise((resolve) => {
+          const proxyReq = http.request(
+            upstreamUrl,
+            { method, headers: fwdHeaders, timeout: 5000 },
+            (proxyRes) => {
+              const outHeaders = {
+                'Cache-Control': proxyRes.headers['cache-control'] || 'no-store',
+                'X-Content-Type-Options': 'nosniff',
+                'X-Unified-Proxy': 'open-kfx',
+              };
+              if (proxyRes.headers['content-type']) outHeaders['Content-Type'] = proxyRes.headers['content-type'];
+              if (proxyRes.headers['x-kfx-watermark']) outHeaders['X-Kfx-Watermark'] = proxyRes.headers['x-kfx-watermark'];
+              if (proxyRes.headers['set-cookie']) {
+                const rawCookies = Array.isArray(proxyRes.headers['set-cookie'])
+                  ? proxyRes.headers['set-cookie']
+                  : [proxyRes.headers['set-cookie']];
+                outHeaders['Set-Cookie'] = rawCookies.map((c) => c.replace(/Path=\/[^;]*/i, 'Path=/'));
+              }
+              if (isManifestJson && proxyRes.statusCode === 200) {
+                const chunks = [];
+                proxyRes.on('data', (c) => chunks.push(c));
+                proxyRes.on('end', () => {
+                  try {
+                    const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+                    if (Array.isArray(data.pages)) {
+                      for (const p of data.pages) {
+                        if (typeof p.svgUrl === 'string' && p.svgUrl.startsWith('/api/')) {
+                          p.svgUrl = `/api/kfx${p.svgUrl}`;
+                        }
+                        if (typeof p.geomUrl === 'string' && p.geomUrl.startsWith('/api/')) {
+                          p.geomUrl = `/api/kfx${p.geomUrl}`;
+                        }
+                      }
+                    }
+                    const buf = Buffer.from(JSON.stringify(data), 'utf8');
+                    outHeaders['Content-Type'] = 'application/json; charset=utf-8';
+                    outHeaders['Content-Length'] = String(buf.length);
+                    res.writeHead(200, outHeaders);
+                    res.end(buf);
+                  } catch {
+                    res.writeHead(502, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ error: 'bad_kfx_manifest' }));
+                  }
+                  resolve();
+                });
+                return;
+              }
+              res.writeHead(proxyRes.statusCode || 502, outHeaders);
+              proxyRes.pipe(res);
+              proxyRes.on('end', resolve);
+            },
+          );
+          proxyReq.on('timeout', () => {
+            proxyReq.destroy();
+            if (!res.headersSent) sendJson(res, 504, { error: 'open_kfx_timeout' });
+            resolve();
+          });
+          proxyReq.on('error', () => {
+            if (!res.headersSent) sendJson(res, 503, { error: 'open_kfx_offline', upstream: OPEN_KFX_URL });
+            resolve();
+          });
+          if (rawBody && rawBody.length) proxyReq.write(rawBody);
+          proxyReq.end();
+        });
         return;
       }
 

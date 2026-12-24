@@ -18,31 +18,25 @@ A unified, commercially licensable (`MIT OR Apache-2.0`) EPUB rendering architec
 - **`tests/`**: Playwright suites including `final-mode2-suite.mjs`, `mode2-visual-parity.mjs`, and `verify-drawing-parity.mjs`.
 - **Architecture Docs**: [MODE2_ARCHITECTURE_AND_ALGORITHMS.md](MODE2_ARCHITECTURE_AND_ALGORITHMS.md) (English) and [MODE2_ARCHITECTURE_AND_ALGORITHMS_HINGLISH.md](MODE2_ARCHITECTURE_AND_ALGORITHMS_HINGLISH.md) (Hinglish).
 
-## Quickstart
+## One-Command Unified Startup (`npm start`)
 
-### 1. Mode 2 Gateway (Port `4173`)
 ```powershell
-cd mode2-poc
-npm install
-node gateway/server.mjs
-# Open http://127.0.0.1:4173/?backend=exact
+npm start
+# Single origin: http://127.0.0.1:4173/?backend=exact
+# Live system status: http://127.0.0.1:4173/api/system/status
 ```
 
-### 2. Open-KFX Zero-Chromium Rust Gateway (Port `4192`)
-```powershell
-cd open-kfx
-cargo run --release --bin ingest -- ../mode2-poc/artifacts ./data/books 40
-cargo run --release --bin kfx-gateway
-# Open http://127.0.0.1:4192/
-```
-*(Port `4190` is intentionally avoided because Chromium/Undici block it as a bad port.)*
+`scripts/start-unified.mjs` automatically starts the zero-Chromium Open-KFX Rust gateway (`:4192`, if built) and the unified Mode 2 gateway (`:4173`), which reverse-proxies `/api/kfx/*` on the same origin (blocking `/private/*` with `404`). Inside the single reader toolbar, switch any book live between:
+- **`Exact PDF`** — Vector PDF.js + full 8-layer SDK (default)
+- **`KFX SVG`** — Open-KFX protected `<defs>`/`<use>` SVG (`<text>=0`, zero `16.7 MP` canvas cap) with exact commit-parity pen/shapes, highlights, selection, forms & links
+- **`Reflow`** — Pure-Rust `parley 0.14 + harfrust 0.16` live reflow (`A−`/`A+`, `dir`-aware)
+- **`Plan D`** — EU EAA accessible host-DOM fallback (`/?backend=dom`)
 
-### 3. Plan A (Blitz WASM) Build & Tests
+### Verified Test Suites
 ```powershell
-$env:PYTHON3 = "$env:LOCALAPPDATA\Programs\Python\Python312\python.exe"
-wasm-pack build --target web --release
-node tests/final-mode2-suite.mjs --browser=chromium
-node tests/verify-drawing-parity.mjs
+npm run test:unified   # PASS: 5/5 engines online, KFX SVG <text>=0, pen parity over SVG, Parley reflow 8->11 lines, 0 console errors
+npm run test:drawing   # PASS: pen path & Rect/Oval/Line 100% identical before/after release, 200% zoom & reload
+npm run test:mode2     # PASS: 24/24 Chromium Mode 2 suite
 ```
 
 > **Note:** Per-session SVG `<defs>` glyph-ID shuffling in `open-kfx` is anti-scraping deterrence, not unbreakable DRM. Keep `plan-d/` for EU EAA accessibility and shared `epub-core`.

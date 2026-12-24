@@ -320,10 +320,54 @@ function injectExactStyles() {
       display: block; width: 100%; height: 100%;
       object-fit: contain; pointer-events: none; -webkit-user-drag: none;
     }
-    /* Theme filters apply STRICTLY to .exact-page-img — NEVER invert ink, forms, highlights, or watermark */
-    .exact-shell[data-theme="sepia"] .exact-page-img, .exact-shell[data-theme="sepia"] .exact-pdf-canvas { filter: sepia(0.32) contrast(0.96) brightness(0.97); }
-    .exact-shell[data-theme="dark"] .exact-page-img, .exact-shell[data-theme="dark"] .exact-pdf-canvas { filter: invert(0.9) hue-rotate(180deg); }
-    .exact-shell[data-theme="high-contrast"] .exact-page-img, .exact-shell[data-theme="high-contrast"] .exact-pdf-canvas { filter: contrast(1.35) grayscale(1); }
+    /* Theme filters apply STRICTLY to visual page layers — NEVER invert ink, forms, highlights, or watermark */
+    .exact-kfx-svg-layer {
+      position: absolute; left: 0; top: 0; width: 100%; height: 100%;
+      z-index: 1; display: none; pointer-events: none; overflow: hidden;
+      background: #fff;
+    }
+    .exact-kfx-svg-layer svg { width: 100%; height: 100%; display: block; pointer-events: none; }
+    .exact-shell[data-theme="sepia"] .exact-page-img,
+    .exact-shell[data-theme="sepia"] .exact-pdf-canvas,
+    .exact-shell[data-theme="sepia"] .exact-kfx-svg-layer { filter: sepia(0.32) contrast(0.96) brightness(0.97); }
+    .exact-shell[data-theme="dark"] .exact-page-img,
+    .exact-shell[data-theme="dark"] .exact-pdf-canvas,
+    .exact-shell[data-theme="dark"] .exact-kfx-svg-layer { filter: invert(0.9) hue-rotate(180deg); }
+    .exact-shell[data-theme="high-contrast"] .exact-page-img,
+    .exact-shell[data-theme="high-contrast"] .exact-pdf-canvas,
+    .exact-shell[data-theme="high-contrast"] .exact-kfx-svg-layer { filter: contrast(1.35) grayscale(1); }
+
+    .exact-reflow-overlay {
+      display: none; max-width: 740px; margin: 0 auto;
+      background: #fcfaf5; color: #18181b; border: 1px solid #d4d4d8;
+      border-radius: 8px; box-shadow: 0 4px 20px rgba(0, 0, 0, 0.14);
+      overflow: hidden;
+    }
+    .exact-reflow-overlay.open { display: block; }
+    .exact-shell[data-theme="dark"] .exact-reflow-overlay { background: #1e293b; color: #f1f5f9; border-color: #334155; }
+    .exact-shell[data-theme="sepia"] .exact-reflow-overlay { background: #f4ecd8; color: #3b2f1e; border-color: #d6c5a3; }
+    .exact-reflow-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+      padding: 8px 14px; border-bottom: 1px solid rgba(100, 116, 139, 0.25);
+      font: 600 11.5px/1.2 system-ui, sans-serif;
+    }
+    .exact-reflow-head button {
+      padding: 3px 9px; border-radius: 4px; border: 1px solid #94a3b8;
+      background: transparent; color: inherit; cursor: pointer; font: 600 11.5px/1.2 system-ui, sans-serif;
+    }
+    .exact-reflow-body {
+      padding: 18px 24px 24px; font-family: Georgia, "PT Serif", serif;
+      user-select: text; -webkit-user-select: text;
+    }
+    .exact-reflow-line { margin: 0; white-space: pre-wrap; word-break: break-word; }
+    .exact-sys-grid { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; font: 12px/1.35 system-ui, sans-serif; }
+    .exact-sys-row {
+      display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;
+      padding: 6px 8px; border: 1px solid #e2e8f0; border-radius: 5px; background: #f8fafc;
+    }
+    .exact-sys-badge { font-weight: 700; font-size: 10.5px; padding: 2px 6px; border-radius: 4px; white-space: nowrap; }
+    .exact-sys-badge.on { background: #dcfce7; color: #166534; }
+    .exact-sys-badge.off { background: #fee2e2; color: #991b1b; }
 
     .exact-hl-layer {
       position: absolute; left: 0; top: 0; width: 100%; height: 100%;
@@ -563,9 +607,14 @@ export class ExactEpubReader {
     this.paginated = options.paginated !== undefined ? Boolean(options.paginated) : true;
     this.theme = options.theme || 'light';
     this.enablePdfPreview = options.enablePdfPreview !== undefined ? Boolean(options.enablePdfPreview) : true;
-    this.viewMode = options.viewMode === 'tiles' ? 'tiles' : 'pdf'; // Vector PDF default; auto-falls back to 'tiles'
+    this.viewMode = ['tiles', 'pdf', 'kfx-svg', 'reflow'].includes(options.viewMode) ? options.viewMode : 'pdf';
     this.blendFallback = options.blendFallback || (this._detectSafariBlendFallback() ? 'alpha' : 'blend');
     this._pdfDocs = new Map();
+    this.kfxManifests = new Map();
+    this.kfxSvgCache = new Map();
+    this.kfxAvailableBooks = new Set();
+    this.systemStatus = null;
+    this.reflowFontSize = 18;
 
     this.onChange = options.onChange || null;
     this.onExternalLink = options.onExternalLink || null;
@@ -707,8 +756,29 @@ export class ExactEpubReader {
 
     this.bookSelect = document.createElement('select');
     this.bookSelect.setAttribute('aria-label', 'Pre-paginated book');
-    this.bookSelect.style.maxWidth = '190px';
+    this.bookSelect.style.maxWidth = '175px';
     this.topbar.appendChild(this.bookSelect);
+
+    this.engineSelect = document.createElement('select');
+    this.engineSelect.className = 'exact-engine-select';
+    this.engineSelect.setAttribute('aria-label', 'Rendering engine mode');
+    this.engineSelect.title = 'Switch rendering layer for this book (Exact PDF, Open-KFX Protected SVG, Parley Reflow, or Plan D A11y)';
+    for (const [val, lbl] of [
+      ['pdf', 'Exact PDF'],
+      ['kfx-svg', 'KFX SVG'],
+      ['reflow', 'Reflow'],
+      ['dom', 'Plan D'],
+    ]) {
+      const opt = document.createElement('option');
+      opt.value = val;
+      opt.textContent = lbl;
+      if (val === this.viewMode) opt.selected = true;
+      this.engineSelect.appendChild(opt);
+    }
+    this.engineSelect.addEventListener('change', () => {
+      this.setEngineMode(this.engineSelect.value);
+    });
+    this.topbar.appendChild(this.engineSelect);
 
     this.pageJumpInput = document.createElement('input');
     this.pageJumpInput.type = 'number';
@@ -819,6 +889,7 @@ export class ExactEpubReader {
       this.pdfBtn = mkBtn('Vector (PDF.js)', 'Switch between raster tiles and true vector PDF.js rendering');
       this.pdfBtn.classList.toggle('active', this.viewMode === 'pdf');
     }
+    this.systemBtn = mkBtn('System', 'View live unified engine status (Mode 2, Open-KFX, Parley, Plan D, WASM)', () => this._showSystemStatus());
 
     this.topbar.append(this.notesBtn, this.fitBtn, this.gradeBtn, this.moreBtn);
 
@@ -838,7 +909,7 @@ export class ExactEpubReader {
       mkGroup('Navigation', [this.thumbBtn, this.bookmarkBtn]),
       mkGroup('Draw & Edit', [...secondaryToolEls, this.clearPageBtn]),
       mkGroup('Study', [this.ttsBtn, this.ttsRateSelect, this.dictBtn, this.cardsBtn, this.voiceBtn, this.playlistsBtn, this.exportBtn]),
-      mkGroup('Display', [this.themeSelect, ...(this.pdfBtn ? [this.pdfBtn] : [])]),
+      mkGroup('Display', [this.themeSelect, ...(this.pdfBtn ? [this.pdfBtn] : []), this.systemBtn]),
     );
 
     // --- Intercepted Ctrl+F / Cmd+F Floating Search Bar ---
@@ -904,6 +975,37 @@ export class ExactEpubReader {
     this.pdfCanvas.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:100%;z-index:1;display:none;pointer-events:none;';
     this.pageBox.insertBefore(this.pdfCanvas, this.hlLayer);
 
+    this.kfxSvgLayer = document.createElement('div');
+    this.kfxSvgLayer.className = 'exact-kfx-svg-layer';
+    this.pageBox.insertBefore(this.kfxSvgLayer, this.hlLayer);
+
+    this.reflowOverlay = document.createElement('section');
+    this.reflowOverlay.className = 'exact-reflow-overlay';
+    this.reflowOverlay.setAttribute('aria-label', 'Live Parley Reflow');
+    this.reflowOverlay.innerHTML = '';
+    const rfHead = document.createElement('div');
+    rfHead.className = 'exact-reflow-head';
+    this.reflowMetaEl = document.createElement('span');
+    this.reflowMetaEl.textContent = 'Parley 0.14 + HarfRust • Loading…';
+    const rfControls = document.createElement('div');
+    rfControls.style.cssText = 'display:flex;align-items:center;gap:6px;';
+    const rfMinus = mkBtn('A−', 'Decrease reflow font size', () => {
+      this.reflowFontSize = Math.max(12, this.reflowFontSize - 2);
+      if (this.viewMode === 'reflow') this.render();
+    });
+    this.reflowSizeEl = document.createElement('span');
+    this.reflowSizeEl.textContent = `${this.reflowFontSize}px`;
+    const rfPlus = mkBtn('A+', 'Increase reflow font size', () => {
+      this.reflowFontSize = Math.min(36, this.reflowFontSize + 2);
+      if (this.viewMode === 'reflow') this.render();
+    });
+    const rfBack = mkBtn('Back to Page', 'Return to exact fixed layout', () => this.setEngineMode('pdf'));
+    rfControls.append(rfMinus, this.reflowSizeEl, rfPlus, rfBack);
+    rfHead.append(this.reflowMetaEl, rfControls);
+    this.reflowBodyEl = document.createElement('div');
+    this.reflowBodyEl.className = 'exact-reflow-body';
+    this.reflowOverlay.append(rfHead, this.reflowBodyEl);
+
     this.drawerEl = document.createElement('aside');
     this.drawerEl.className = 'exact-drawer hidden';
     this.drawerEl.setAttribute('aria-label', 'Reader tools drawer');
@@ -920,7 +1022,7 @@ export class ExactEpubReader {
     this.announcer.className = 'exact-sr-only';
     this.announcer.setAttribute('aria-live', 'polite');
 
-    this.viewport.append(this.sizer, this.scrollStrip);
+    this.viewport.append(this.sizer, this.scrollStrip, this.reflowOverlay);
     this.body.append(this.thumbsEl, this.viewport, this.drawerEl, this.popoverEl);
     this.shell.append(this.topbar, this.moreMenuEl, this.searchBar, this.body, this.toastEl, this.announcer);
     this.container.appendChild(this.shell);
@@ -1000,10 +1102,7 @@ export class ExactEpubReader {
 
     if (this.pdfBtn) {
       on(this.pdfBtn, 'click', async () => {
-        this.viewMode = this.viewMode === 'tiles' ? 'pdf' : 'tiles';
-        this.pdfBtn.classList.toggle('active', this.viewMode === 'pdf');
-        await this.render();
-        this._emitChange();
+        await this.setEngineMode(this.viewMode === 'tiles' ? 'pdf' : 'tiles');
       });
     }
 
@@ -1852,6 +1951,7 @@ export class ExactEpubReader {
 
   // --- Initialization & Book Loading ---
   async init() {
+    this._loadSystemStatus().catch(() => {});
     try {
       const r = await fetch('/api/books');
       if (r.ok) {
@@ -4127,6 +4227,8 @@ export class ExactEpubReader {
     this._suppressScrollSync = true;
     this.sizer.style.display = 'none';
     this.pdfCanvas.style.display = 'none';
+    if (this.kfxSvgLayer) this.kfxSvgLayer.style.display = 'none';
+    this.reflowOverlay?.classList.remove('open');
     this.scrollStrip.style.display = 'flex';
     this.scrollStrip.innerHTML = '';
     this._scrollSlots.clear();
@@ -4272,6 +4374,208 @@ export class ExactEpubReader {
     this._emitChange();
   }
 
+  // --- Unified System Bridge: Mode 2 PDF + Open-KFX Protected SVG + Parley Reflow + Plan D A11y ---
+  async _loadSystemStatus() {
+    try {
+      const r = await fetch('/api/system/status');
+      if (!r.ok) return null;
+      const j = await r.json();
+      this.systemStatus = j;
+      this.kfxAvailableBooks = new Set(j?.engines?.openKfxSvg?.books || []);
+      return j;
+    } catch {
+      return null;
+    }
+  }
+
+  async _fetchKfxManifest(bookId) {
+    if (!bookId) return null;
+    if (this.kfxManifests.has(bookId)) return this.kfxManifests.get(bookId);
+    try {
+      const r = await fetch(`/api/kfx/api/books/${encodeURIComponent(bookId)}/manifest`);
+      if (!r.ok) return null;
+      const m = await r.json();
+      this.kfxManifests.set(bookId, m);
+      return m;
+    } catch {
+      return null;
+    }
+  }
+
+  _sanitizeKfxSvg(rawSvg) {
+    const doc = new DOMParser().parseFromString(rawSvg, 'image/svg+xml');
+    const svg = doc.documentElement;
+    if (!svg || svg.tagName.toLowerCase() !== 'svg') return null;
+    for (const bad of Array.from(svg.querySelectorAll('script, foreignObject'))) {
+      bad.remove();
+    }
+    for (const el of [svg, ...Array.from(svg.querySelectorAll('*'))]) {
+      for (const attr of Array.from(el.attributes)) {
+        if (/^on/i.test(attr.name)) el.removeAttribute(attr.name);
+      }
+    }
+    return document.importNode(svg, true);
+  }
+
+  async _renderKfxSvgPage(pageMeta, turn) {
+    const kfxM = await this._fetchKfxManifest(this.bookId);
+    if (turn !== this.renderTurn || this._destroyed) return false;
+    const kfxPage = kfxM?.pages?.[pageMeta.index];
+    if (!kfxPage?.svgUrl) {
+      this._showToast(`"${this.bookId}" is not ingested in Open-KFX yet — showing Exact PDF`);
+      this.viewMode = 'pdf';
+      if (this.engineSelect) this.engineSelect.value = 'pdf';
+      return false;
+    }
+    const cacheKey = `${this.bookId}:${pageMeta.index}`;
+    let rawSvg = this.kfxSvgCache.get(cacheKey);
+    if (!rawSvg) {
+      const r = await fetch(kfxPage.svgUrl);
+      if (r.status === 403) {
+        this.kfxManifests.delete(this.bookId);
+        const refreshed = await this._fetchKfxManifest(this.bookId);
+        const retryUrl = refreshed?.pages?.[pageMeta.index]?.svgUrl;
+        if (!retryUrl) return false;
+        const r2 = await fetch(retryUrl);
+        if (!r2.ok) return false;
+        rawSvg = await r2.text();
+      } else if (!r.ok) {
+        return false;
+      } else {
+        rawSvg = await r.text();
+      }
+      this.kfxSvgCache.set(cacheKey, rawSvg);
+    }
+    if (turn !== this.renderTurn || this._destroyed) return false;
+    const safeSvg = this._sanitizeKfxSvg(rawSvg);
+    if (!safeSvg) return false;
+    this.reflowOverlay.classList.remove('open');
+    this.scrollStrip.style.display = 'none';
+    this.sizer.style.display = 'block';
+    this.pdfCanvas.style.display = 'none';
+    this.pageImg.style.display = 'none';
+    this.kfxSvgLayer.innerHTML = '';
+    this.kfxSvgLayer.appendChild(safeSvg);
+    this.kfxSvgLayer.style.display = 'block';
+    this._applyScale();
+    if (kfxM.watermark) this.watermarkEl.textContent = kfxM.watermark;
+    return true;
+  }
+
+  async _renderReflowPage(pageMeta, turn) {
+    const width = clamp(Math.round((this.viewport.clientWidth || 640) - 80), 260, 680);
+    try {
+      const url = `/api/kfx/api/books/${encodeURIComponent(this.bookId)}/reflow?page=${pageMeta.index}&fontSize=${this.reflowFontSize}&width=${width}`;
+      const r = await fetch(url);
+      if (!r.ok) {
+        this._showToast(`Reflow unavailable for "${this.bookId}" — showing Exact PDF`);
+        this.viewMode = 'pdf';
+        if (this.engineSelect) this.engineSelect.value = 'pdf';
+        return false;
+      }
+      const j = await r.json();
+      const data = j.reflow || j;
+      if (turn !== this.renderTurn || this._destroyed) return false;
+      this.sizer.style.display = 'none';
+      this.scrollStrip.style.display = 'none';
+      this.kfxSvgLayer.style.display = 'none';
+      this.pdfCanvas.style.display = 'none';
+      this.reflowOverlay.classList.add('open');
+      this.reflowBodyEl.dir = j.dir || 'ltr';
+      this.reflowSizeEl.textContent = `${Math.round(data.font_size || this.reflowFontSize)}px`;
+      this.reflowMetaEl.textContent = `Parley 0.14 + HarfRust • p.${pageMeta.index + 1} • ${data.line_count || 0} lines • shapedOnce=${Boolean(data.shaped_once)}`;
+      this.reflowBodyEl.innerHTML = '';
+      for (const ln of data.lines || []) {
+        const div = document.createElement('div');
+        div.className = 'exact-reflow-line';
+        div.style.fontSize = `${data.font_size || this.reflowFontSize}px`;
+        div.style.lineHeight = '1.45';
+        div.style.minHeight = `${Math.round(ln.height || this.reflowFontSize * 1.45)}px`;
+        div.textContent = ln.text || '';
+        this.reflowBodyEl.appendChild(div);
+      }
+      return true;
+    } catch {
+      this._showToast('Open-KFX gateway offline — showing Exact PDF');
+      this.viewMode = 'pdf';
+      if (this.engineSelect) this.engineSelect.value = 'pdf';
+      return false;
+    }
+  }
+
+  async setEngineMode(mode) {
+    if (mode === 'dom') {
+      const url = new URL(window.location.href);
+      url.searchParams.set('backend', 'dom');
+      if (this.bookId) url.searchParams.set('book', this.bookId);
+      window.location.assign(url.toString());
+      return;
+    }
+    const next = ['pdf', 'tiles', 'kfx-svg', 'reflow'].includes(mode) ? mode : 'pdf';
+    this.viewMode = next;
+    if (this.engineSelect && ['pdf', 'kfx-svg', 'reflow'].includes(next)) {
+      this.engineSelect.value = next;
+    }
+    if (this.pdfBtn) this.pdfBtn.classList.toggle('active', next === 'pdf');
+    this.moreMenuEl?.classList.add('hidden');
+    if (next !== 'reflow') this.reflowOverlay?.classList.remove('open');
+    if (next !== 'kfx-svg' && this.kfxSvgLayer) this.kfxSvgLayer.style.display = 'none';
+    if (next === 'kfx-svg' || next === 'reflow') {
+      if (!this.paginated) {
+        this.paginated = true;
+        this._exitScrollMode();
+      }
+    }
+    await this.render();
+    this._emitChange();
+  }
+
+  async _showSystemStatus() {
+    this.moreMenuEl?.classList.add('hidden');
+    const st = await this._loadSystemStatus();
+    this.popoverEl.innerHTML = '';
+    const title = document.createElement('div');
+    title.style.cssText = 'font:700 13px/1.3 system-ui,sans-serif;color:#0f172a;display:flex;justify-content:space-between;align-items:center;';
+    const heading = document.createElement('span');
+    heading.textContent = 'Unified Engine Status';
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.textContent = '×';
+    closeBtn.style.cssText = 'cursor:pointer;border:1px solid #cbd5e1;border-radius:4px;background:#fff;padding:1px 7px;';
+    closeBtn.addEventListener('click', () => this.popoverEl.classList.add('hidden'));
+    title.append(heading, closeBtn);
+    this.popoverEl.appendChild(title);
+
+    const grid = document.createElement('div');
+    grid.className = 'exact-sys-grid';
+    const entries = st?.engines ? [
+      ['Mode 2 PDF', st.engines.mode2Pdf, `${st.engines.mode2Pdf?.books ?? 0} books`],
+      ['Open-KFX SVG', st.engines.openKfxSvg, `${st.engines.openKfxSvg?.books?.length ?? 0} books`],
+      ['Parley Reflow', st.engines.parleyReflow, st.engines.parleyReflow?.engine || ''],
+      ['Plan D A11y', st.engines.planDDom, 'EU EAA'],
+      ['epub-core WASM', st.engines.epubCoreWasm, 'Shared core'],
+    ] : [];
+    for (const [name, info, meta] of entries) {
+      const row = document.createElement('div');
+      row.className = 'exact-sys-row';
+      const left = document.createElement('div');
+      const strong = document.createElement('strong');
+      strong.textContent = `${name} `;
+      const sub = document.createElement('div');
+      sub.style.cssText = 'color:#475569;font-size:11px;';
+      sub.textContent = `${info?.role || ''}${meta ? ` • ${meta}` : ''}`;
+      left.append(strong, sub);
+      const badge = document.createElement('span');
+      badge.className = `exact-sys-badge ${info?.online ? 'on' : 'off'}`;
+      badge.textContent = info?.online ? 'ONLINE' : 'OFFLINE';
+      row.append(left, badge);
+      grid.appendChild(row);
+    }
+    this.popoverEl.appendChild(grid);
+    this.popoverEl.style.cssText = 'top:54px;right:14px;width:330px;max-width:92vw;';
+    this.popoverEl.classList.remove('hidden');
+  }
+
   // --- Primary Render (Paginated & Scroll) ---
   async render() {
     if (!this.manifest || !this.manifest.pages.length || this._destroyed) return;
@@ -4284,6 +4588,7 @@ export class ExactEpubReader {
     const usePdf = this.paginated && this.viewMode === 'pdf' && hasPdf;
 
     if (!this.paginated) {
+      this.reflowOverlay?.classList.remove('open');
       await this._mountScrollSlot(this.currentPage);
       if (turn !== this.renderTurn) return;
       this._applyScale();
@@ -4302,9 +4607,33 @@ export class ExactEpubReader {
       pageMeta.formsUrl ? this._fetchFormData(pageMeta.index) : Promise.resolve(null),
     ]);
     let visualPromise = Promise.resolve();
-    if (usePdf) {
+    if (this.viewMode === 'kfx-svg') {
+      visualPromise = this._renderKfxSvgPage(pageMeta, turn).then((ok) => {
+        if (!ok && turn === this.renderTurn && !this._destroyed) {
+          if (hasPdf) return this._renderPdfPage(pageMeta, turn);
+          this.kfxSvgLayer.style.display = 'none';
+          this.pdfCanvas.style.display = 'none';
+          this.pageImg.style.display = 'block';
+          this._applyScale();
+          const tileUrl = this._getTileUrl(pageMeta, this.currentScale);
+          if (tileUrl) this.pageImg.src = tileUrl;
+        }
+      });
+    } else if (this.viewMode === 'reflow') {
+      visualPromise = this._renderReflowPage(pageMeta, turn).then((ok) => {
+        if (!ok && turn === this.renderTurn && !this._destroyed) {
+          this.reflowOverlay.classList.remove('open');
+          this.sizer.style.display = 'block';
+          if (hasPdf) return this._renderPdfPage(pageMeta, turn);
+        }
+      });
+    } else if (usePdf) {
+      this.kfxSvgLayer.style.display = 'none';
+      this.reflowOverlay.classList.remove('open');
       visualPromise = this._renderPdfPage(pageMeta, turn);
     } else {
+      this.kfxSvgLayer.style.display = 'none';
+      this.reflowOverlay.classList.remove('open');
       this.pdfCanvas.style.display = 'none';
       this.pageImg.style.display = 'block';
       this.scrollStrip.style.display = 'none';
