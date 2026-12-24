@@ -95,4 +95,41 @@ Jab koi EPUB reader sirf user ke browser DOM par depend karta hai (`epub.js`, `f
   - **Firefox:** `24 / 24 PASSED`
   - **WebKit (Safari engine):** `24 / 24 PASSED`
   - **Total: `72 / 72 PASSED`** identical geometry across all three engines.
-- **Corpus:** **`23 / 23`** local books cleanly re-rendered (`0` warnings, `0` failed), incl. `idpf-mymedia-av` (`104,665` → `11,770` chars, `8.9×` dedupe), `idpf-mahabharata-devanagari` (`20p`), `idpf-kusamakura-jp-vert` (`3p`, `391` vertical columns), `idpf-wasteland-obf-font` (`6p`, `3` obfuscated fonts), aur `geographyofbliss_onechapter` (`9p`).
+- **Corpus:** **`23 / 23`** local books cleanly re-rendered (`0` warnings, `0` failed), incl. `idpf-mymedia-av` (`104,665` → `11,770` chars, `8.9×` dedupe), `idpf-mahabharata-devanagari` (`20p` baseline batch; `38p` full merged `book.tagged.pdf` / `open-kfx` run), `idpf-kusamakura-jp-vert` (`3p`, `391` vertical columns), `idpf-wasteland-obf-font` (`6p`, `3` obfuscated fonts), aur `geographyofbliss_onechapter` (`9p`).
+
+---
+
+## Part V — Final Open-KFX Hybrid Architecture (Zero-Chromium Runtime + Vector SVG + Parley Reflow)
+
+> **Status:** Companion pure-Rust workspace `../open-kfx/` (`MIT OR Apache-2.0`) aur `../hayro-pdf-poc/` build aur E2E verify ho chuke hain. **`plan-d/` ko delete mat karna** — uska `epub-core` crate Mode 2 aur `open-kfx` dono mein share hota hai, aur Plan D EU European Accessibility Act (June 28, 2025) ke accessible reflow fallback ke liye zaroori hai.
+
+### 1. Engine Comparison — Kaunsa Final Choose Kiya?
+- **Mode 2 + Open-KFX Hybrid (FINAL):** Chromium sirf **ek baar offline ingest** par chalta hai → `pages/NNNN.pdf` → pure-Rust `hayro-svg` `<defs>`/`<use>` SVG banata hai. **Runtime reader servers par Zero Chromium!** Har browser par infinite-sharp vector output, zero `16.7 MP` iOS canvas cap, aur commercial-safe `MIT OR Apache-2.0` license.
+- **Plan A (Blitz `0.3.0-beta.7`):** `Cargo.lock` verify kiya — Blitz ke andar **already Servo ka `html5ever 0.40.1` + `stylo 0.25.0`** (`taffy 0.16.1` + `parley 0.14.0` ke saath) hai. Phir bhi full CSS pagination, MathML aur multilingual fonts incomplete hain.
+- **Plan D (Sandboxed Host DOM):** Accessible reflow aur EU EAA compliance ke liye rakho + shared `epub-core`.
+- **CREngine (`buggins/coolreader`):** **Rejected** — `GPLv2` license aur Flexbox, Grid, MathML, forms, JS, ya DOM A11y nahi hai. (Experimental adapter revert kar diya.)
+- **Full Servo → WASM:** Practical nahi (`wasm32-unknown-unknown` par native threads nahi hain; SpiderMonkey/WebRender/OS deps heavy hain).
+
+### 2. `hayro-svg` POC (`../hayro-pdf-poc/` — Kindle Cloud Reader jaisa Vector SVG)
+`hayro 0.10.0` + `hayro-svg 0.10.0` (`#![forbid(unsafe_code)]`) har PDF page ko `<defs>`/`<use>` glyph paths mein convert karta hai (**`<text> = 0`**):
+- `repo-samples-p1`: `66.0 KB` PDF → `146.1 KB` SVG / **`28.9 KB` gzip** (`15.2 ms`, `90 defs / 554 uses`)
+- `complex-workbook-p1`: `208.4 KB` PDF → `410.0 KB` SVG / **`116.1 KB` gzip** (`53.2 ms`, `173 defs / 372 uses`) *(caveat: upar ka skewed purple pill white text thoda clip hota hai; `vello_cpu` mein clean hai)*
+- `mahabharata-p4`: `49.1 KB` PDF → `289.1 KB` SVG / **`60.5 KB` gzip** (`17.3 ms`, `108 defs / 928 uses`)
+- `sous-le-vent-p5`: `46.8 KB` PDF → `165.0 KB` SVG / **`21.6 KB` gzip** (`13.6 ms`, `67 defs / 724 uses`)
+- `arabic-rtl-p1`: `53.0 KB` PDF → `251.8 KB` SVG / **`36.3 KB` gzip** (`19.2 ms`, `132 defs / 1240 uses`)
+
+### 3. `open-kfx` 4-Crate Pure-Rust Workspace (`MIT OR Apache-2.0`)
+1. **`crates/book-ir`** (`rkyv 0.8.18`, `rstar 0.12.2`): Zero-copy `book.ir.rkyv`, `O(log n)` spatial page index, stable `SourceAnchor { spine_href, src_id, u16_start, u16_end, quote, prefix, suffix }`, **bbox-only `geometry.json`** (zero plaintext leak!), cross-line space-aware copy extraction, aur literal search.
+2. **`crates/svg-protect`** (`hayro-svg 0.10.0`): PDF → `<defs>`/`<use>` SVG (`<text>=0`) + per-session HMAC-SHA256 glyph-ID shuffling (`shuffle_svg_ids_for_session`).
+3. **`crates/reflow-ir`** (`parley 0.14.0`, `harfrust 0.16.2`): Track A instant KFX-style reflow — pure-Rust HarfBuzz shaping with locked embedded `PT Serif` (`system_fonts: false`), ek baar shape karke alag font size/width par saste mein re-break karta hai.
+4. **`crates/kfx-gateway`** (`axum 0.8.9`, port **`4192`** — `4190` ko Chromium/Fetch `bad port` block karta hai): HMAC-SHA256 TTL URLs (`403` tamper/expiry), `HttpOnly` session cookies, canonical `is_inside_dir()` path guard, server-gated copy (`epub_core::mode2::validate_copy_quota`), server search, single-source-of-truth SM-2 (`epub_core::mode2::apply_sm2_review`), aur `/private/*` hamesha `404`.
+
+### 4. `5 / 5` Books (`57` Pages in `4.16 s`) & Verified E2E Results
+- **Ingested:** `repo-samples` (`5p`, `37,632 B` IR, `832,587 B` SVG, `3,403` chars, `339.5 ms`), `complex-workbook` (`2p`, `12,800 B` IR, `535,231 B` SVG, `936` chars, `148.9 ms`), `idpf-mahabharata-devanagari` (**`38p`**, `555,728 B` IR, `9,961,048 B` SVG, `41,471` chars, `2,705.5 ms`), `idpf-arabic-rtl` (`6p`, `121,736 B` IR, `1,721,229 B` SVG, `9,718` chars, `466.8 ms`), `idpf-sous-le-vent-fxl` (`6p`, `25,192 B` IR, `515,526 B` SVG, `2,018` chars, `502.5 ms`).
+- **E2E (`verify-open-kfx.mjs`):** `<text>=0` + shuffled glyph IDs (`['kf04ec5dbcaac', 'k9e6cd7c6ef91']`), `geometry.json` mein zero plaintext, `403` tamper/expiry, `404` `/private/book.ir.rkyv`, server copy `"Chapter 1 Deterministic Typography"` (`engine: "rust-epub-core"`, `403` over quota), search `3` hits (`"Blitz"`), reflow `fs14: 9 lines` → `fs28: 20 lines`, SM-2 `{ ease: 2.5, engine: "rust-epub-core", interval: 1, reps: 1 }`. `5/5` Rust unit tests pass.
+- **Honest DRM note:** SVG glyph-ID shuffling strong **anti-scraping deterrence** hai, **unbreakable DRM nahi** (visual outline hashing/SSIM se glyphs reconstruct ho sakte hain). Commercial certified DRM ke liye **EDRLab WCP v1.0** (Readium LCP) evaluate karein.
+
+### 5. B2B Sellable Model, Browser Builds & Next GA Steps
+- **3 B2B models (clean MIT/Apache-2.0):** (1) Managed SaaS API, (2) Self-hosted Docker VPC images (offline Chromium ingest worker + zero-Chromium `kfx-gateway`), (3) Licensed Rust crates + TypeScript SDK.
+- **P0 fixes + tested Playwright builds (`def3e10`):** Safari 26 `mix-blend-mode` alpha fallback (`ISS-01`), real screenshot parity `tests/mode2-visual-parity.mjs` (`ISS-02`: Cr vs FF `4.091%`, Cr vs WK `5.181%` AA diff), merged 38p `book.tagged.pdf` (`ISS-03`), multi-stage `mode2-poc/Dockerfile` (`ISS-04`). Windows Playwright builds tested: **`chromium-1259`**, **`firefox-1586`**, **`webkit-2405`**.
+- **Remaining GA checklist:** S3/R2 + Postgres (`sqlx`), `reflow-ir` mein Noto multilingual fallback fonts (Devanagari/Arabic/CJK), all-23-book `hayro-svg` visual audit (`complex-workbook` skewed pill fix), real **macOS Safari 26 / iOS / Android** QA, aur single unified `BookIrV1` API contract.
