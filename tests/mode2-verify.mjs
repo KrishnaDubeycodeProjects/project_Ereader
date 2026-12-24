@@ -96,14 +96,15 @@ async function runBookInBrowser(browser, spec, baseUrl, bookId, expectedManifest
     const blitzFetched = requestedUrls.some((u) => u.includes('pro_bg.wasm'));
     assert.equal(blitzFetched, false, `${spec.name}: Mode 2 must NOT fetch 9.8 MB pro_bg.wasm`);
 
-    // Verify exact fetched tile SHA-256 matches server manifest (guarantees 0 px layout/rendering diff across browsers!)
+    // Artifact delivery parity check: verifies the fetched tile bytes match server manifest SHA-256.
+    // (Note: client-side rendered pixel & overlay parity is verified separately in tests/mode2-visual-parity.mjs.)
     const imgSrc = await page.evaluate(() => document.querySelector('.exact-page-img')?.src || '');
     const imgBytes = await page.evaluate(async (url) => {
       const r = await fetch(url);
       return Array.from(new Uint8Array(await r.arrayBuffer()));
     }, imgSrc);
     const tileSha = crypto.createHash('sha256').update(Buffer.from(imgBytes)).digest('hex');
-    assert.equal(tileSha, expectedManifest.pages[0].sha256_1x, `${spec.name}: Tile SHA-256 mismatch!`);
+    assert.equal(tileSha, expectedManifest.pages[0].sha256_1x, `${spec.name}: Artifact tile SHA-256 mismatch!`);
 
     // Measure rendered image box & invisible text layer
     const audit = await page.evaluate(() => {
@@ -249,7 +250,7 @@ async function main() {
       });
     }
 
-    console.log('\n=== SUMMARY TABLE (0 px / 100% SHA-256 Match Across ALL Engines) ===');
+    console.log('\n=== SUMMARY TABLE (Artifact Delivery SHA-256 Parity — run mode2-visual-parity.mjs for rendered pixel parity) ===');
     for (const row of summary) {
       console.log(
         `- ${row.bookId}: ${row.pages}p | ${row.dims} | sha=${row.sha} | obfFonts=${row.obfFonts} | blockedRemote=${row.blockedRemote} | prepag=${row.renderMs}ms | browsers=${row.browsersPassed}/3 PASS`,

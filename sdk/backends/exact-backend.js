@@ -24,7 +24,7 @@ if (typeof window !== 'undefined') ensureMode2RustWasm();
  * Mode 2 Exact / Pre-Paginated Client Viewer.
  *
  * Implements:
- * - Single coordinate system: .exact-sizer + .exact-page-box (native W×H) with transform: scale(scale)
+ * - Direct scaled CSS dims (transform: none) with viewport-clipped Vector PDF.js & 1x–4x PNG fallback
  * - ResizeObserver fit mode (userZoom === null) & live DPR watcher for lossless 1x/2x tiles
  * - Single-refresh 403 retry + renderTurn race guard
  * - Synchronous Ctrl+C copy quota enforcement + copySelection() API
@@ -176,53 +176,96 @@ function injectExactStyles() {
     .exact-shell[data-theme="high-contrast"] { background: #000; color: #fff; }
 
     .exact-topbar {
-      display: flex; align-items: center; flex-wrap: wrap; gap: 4px;
-      padding: 4px 6px; background: #1e293b; color: #f8fafc;
-      font: 11px/1.2 system-ui, sans-serif; flex-shrink: 0; z-index: 20;
+      display: flex; align-items: center; flex-wrap: nowrap; gap: 5px;
+      padding: 5px 10px; background: #1e293b; color: #f8fafc;
+      font: 11.5px/1.2 system-ui, sans-serif; flex-shrink: 0; z-index: 20;
+      overflow-x: auto; scrollbar-width: none; position: relative;
     }
+    .exact-topbar::-webkit-scrollbar { display: none; }
     .exact-topbar button, .exact-topbar select, .exact-topbar input[type="number"] {
-      font: 11px/1.2 system-ui, sans-serif; height: 24px; padding: 0 6px;
-      border-radius: 4px; border: 1px solid #475569;
-      background: #0f172a; color: #f8fafc; cursor: pointer;
+      font: 11.5px/1.2 system-ui, sans-serif; height: 26px; padding: 0 7px;
+      border-radius: 5px; border: 1px solid #334155;
+      background: #0f172a; color: #f8fafc; cursor: pointer; flex-shrink: 0;
     }
-    .exact-topbar input[type="number"] { width: 46px; cursor: text; text-align: center; }
+    .exact-topbar input[type="number"] { width: 44px; cursor: text; text-align: center; }
     .exact-topbar button:hover { background: #334155; }
     .exact-topbar button.active { background: #2563eb; border-color: #60a5fa; color: #fff; }
     .exact-topbar button:disabled { opacity: 0.45; cursor: not-allowed; }
-    .exact-sep { width: 1px; height: 16px; background: #475569; margin: 0 2px; flex-shrink: 0; }
-    .exact-swatch { width: 18px !important; height: 18px !important; padding: 0 !important; border-radius: 50% !important; border: 2px solid transparent !important; }
-    .exact-swatch.active { border-color: #fff !important; box-shadow: 0 0 0 1px #60a5fa; }
+    .exact-sep { width: 1px; height: 16px; background: #334155; margin: 0 2px; flex-shrink: 0; }
+    .exact-swatch { width: 18px !important; height: 18px !important; padding: 0 !important; border-radius: 50% !important; border: 2px solid transparent !important; transition: transform 0.1s ease, border-color 0.1s ease; }
+    .exact-swatch:hover { transform: scale(1.12); }
+    .exact-swatch.active { border-color: #fff !important; box-shadow: 0 0 0 1.5px #60a5fa; transform: scale(1.08); }
+    .exact-more-menu {
+      position: absolute; top: 38px; right: 10px; z-index: 32;
+      background: #0f172a; color: #f8fafc; border: 1px solid #334155;
+      border-radius: 8px; padding: 8px; min-width: 220px; max-width: min(300px, 92vw);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.32);
+      display: flex; flex-direction: column; gap: 6px;
+      font: 11.5px/1.3 system-ui, sans-serif;
+    }
+    .exact-more-menu.hidden { display: none; }
+    .exact-more-group { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+    .exact-more-label { font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; color: #94a3b8; width: 100%; margin-top: 2px; }
+    .exact-more-menu button, .exact-more-menu select {
+      font: 11.5px/1.2 system-ui, sans-serif; height: 26px; padding: 0 8px;
+      border-radius: 5px; border: 1px solid #334155;
+      background: #1e293b; color: #f8fafc; cursor: pointer;
+    }
+    .exact-more-menu button:hover { background: #334155; }
+    .exact-more-menu button.active { background: #2563eb; border-color: #60a5fa; color: #fff; }
 
     .exact-search-bar {
-      display: flex; align-items: center; gap: 5px; padding: 5px 8px;
-      background: #0f172a; color: #f8fafc; border-bottom: 1px solid #334155;
-      font: 11.5px system-ui, sans-serif; flex-shrink: 0; flex-wrap: wrap; z-index: 19;
+      position: absolute; top: 44px; right: 14px; z-index: 34;
+      display: flex; align-items: center; gap: 4px;
+      padding: 6px 8px; min-width: 280px; max-width: min(380px, calc(100% - 28px));
+      background: rgba(15, 23, 42, 0.96); color: #f8fafc;
+      border: 1px solid #334155; border-radius: 10px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.34), 0 2px 6px rgba(0, 0, 0, 0.2);
+      backdrop-filter: blur(8px);
+      font: 12px/1.2 system-ui, -apple-system, sans-serif;
     }
     .exact-search-bar.hidden { display: none; }
+    .exact-search-bar .exact-search-icon { color: #94a3b8; font-size: 12px; padding-left: 2px; user-select: none; }
     .exact-search-bar input {
-      flex: 1; min-width: 120px; height: 24px; padding: 0 8px;
-      border-radius: 4px; border: 1px solid #475569;
-      background: #1e293b; color: #f8fafc; font: 12px system-ui, sans-serif;
+      flex: 1; min-width: 110px; height: 28px; padding: 0 8px;
+      border-radius: 6px; border: 1px solid #475569; outline: none;
+      background: #1e293b; color: #f8fafc; font: 12.5px system-ui, sans-serif;
     }
+    .exact-search-bar input:focus { border-color: #60a5fa; box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.25); }
     .exact-search-bar button {
-      height: 24px; padding: 0 7px; border-radius: 4px; border: 1px solid #475569;
-      background: #1e293b; color: #f8fafc; font: 11px system-ui, sans-serif; cursor: pointer;
+      height: 26px; min-width: 26px; padding: 0 6px; border-radius: 6px; border: 1px solid #334155;
+      background: #1e293b; color: #e2e8f0; font: 11.5px system-ui, sans-serif; cursor: pointer;
     }
-    .exact-search-count { min-width: 38px; text-align: center; font-variant-numeric: tabular-nums; color: #cbd5e1; }
+    .exact-search-bar button:hover { background: #334155; color: #fff; }
+    .exact-search-bar button.active { background: #2563eb; border-color: #60a5fa; color: #fff; }
+    .exact-search-count {
+      min-width: 40px; text-align: center; font-size: 11px;
+      font-variant-numeric: tabular-nums; color: #cbd5e1; user-select: none;
+    }
 
     .exact-body { position: relative; flex: 1; display: flex; overflow: hidden; min-height: 0; }
     .exact-thumbs {
-      width: 88px; overflow-y: auto; background: #d6d3cb; padding: 6px;
-      display: flex; flex-direction: column; gap: 6px; flex-shrink: 0;
+      width: 102px; overflow-y: auto; background: #dedbd3; padding: 8px 7px;
+      display: flex; flex-direction: column; gap: 8px; flex-shrink: 0;
+      border-right: 1px solid rgba(0, 0, 0, 0.08);
+      scroll-behavior: smooth; user-select: none;
     }
     .exact-thumbs.hidden { display: none; }
     .exact-thumb {
-      border: 2px solid transparent; border-radius: 3px; cursor: pointer;
-      background: #fff; padding: 2px; text-align: center;
-      font: 10px system-ui, sans-serif; color: #334155;
+      display: block; width: 100%; height: auto !important; flex-shrink: 0; box-sizing: border-box;
+      border: 2px solid transparent; border-radius: 5px; cursor: pointer;
+      background: #fff; padding: 3px !important; text-align: center;
+      font: 10.5px/1.2 system-ui, sans-serif; color: #334155;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+      overflow: hidden;
+      transition: border-color 0.12s ease, transform 0.1s ease, box-shadow 0.12s ease;
     }
-    .exact-thumb.active { border-color: #2563eb; }
-    .exact-thumb img { width: 100%; display: block; border-radius: 2px; }
+    .exact-thumb:hover { border-color: #93c5fd; transform: translateY(-1px); }
+    .exact-thumb.active { border-color: #2563eb; box-shadow: 0 2px 8px rgba(37, 99, 235, 0.28); color: #1d4ed8; font-weight: 600; }
+    .exact-thumb-stage { position: relative; width: 100%; overflow: hidden; border-radius: 2px; background: #fcfaf5; }
+    .exact-thumb-stage img { width: 100%; display: block; pointer-events: none; }
+    .exact-thumb-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+    .exact-thumb-label { display: block; margin-top: 3px; font-variant-numeric: tabular-nums; }
 
     /* Viewport MUST use block + auto overflow so .exact-sizer { margin: 0 auto } NEVER clips left edge at 200% zoom */
     .exact-viewport {
@@ -263,7 +306,15 @@ function injectExactStyles() {
       position: absolute; left: 0; top: 0; width: 100%; height: 100%;
       z-index: 2; pointer-events: none; mix-blend-mode: multiply;
     }
+    .exact-hl-layer:empty { mix-blend-mode: normal; }
     .exact-shell[data-theme="dark"] .exact-hl-layer { mix-blend-mode: screen; }
+    /* Safari 26+ WebKit fallback: mix-blend-mode: multiply can render opaque over PDF canvas */
+    .exact-shell[data-blend-fallback="alpha"] .exact-hl-layer,
+    .exact-shell[data-blend-fallback="alpha"][data-theme="dark"] .exact-hl-layer {
+      mix-blend-mode: normal;
+    }
+    .exact-shell[data-blend-fallback="alpha"] .exact-hl-rect { opacity: 0.72; }
+    .exact-shell[data-blend-fallback="alpha"] .exact-hl-rect.active { opacity: 0.82; }
     .exact-hl-rect {
       position: absolute; background: rgba(250, 204, 21, 0.45);
       border-radius: 2px; pointer-events: none;
@@ -282,14 +333,17 @@ function injectExactStyles() {
 
     .exact-sel-layer {
       position: absolute; left: 0; top: 0; width: 100%; height: 100%;
-      z-index: 3; pointer-events: none;
+      z-index: 3; pointer-events: none; opacity: 0.30;
+    }
+    .exact-shell[data-theme="dark"] .exact-sel-layer {
+      opacity: 0.38;
     }
     .exact-sel-rect {
-      position: absolute; background: rgba(59, 130, 246, 0.30);
+      position: absolute; background: #3b82f6;
       border-radius: 0; pointer-events: none;
     }
     .exact-shell[data-theme="dark"] .exact-sel-rect {
-      background: rgba(96, 165, 250, 0.38);
+      background: #60a5fa;
     }
 
     .exact-interaction-layer {
@@ -302,44 +356,53 @@ function injectExactStyles() {
 
     .exact-ink-wrap {
       position: absolute; left: 0; top: 0; width: 100%; height: 100%;
-      z-index: 5; pointer-events: none; touch-action: auto;
+      z-index: 7; pointer-events: none; touch-action: auto;
     }
     .exact-ink-wrap.drawing { pointer-events: auto; touch-action: none; cursor: crosshair; }
     .exact-ink-layer { width: 100%; height: 100%; display: block; pointer-events: none; }
 
     .exact-form-layer {
-      position: absolute; left: 0; top: 0; width: 100%; height: 100%;
+      position: absolute; left: 0; top: 0;
       z-index: 6; pointer-events: none;
+      transform-origin: 0 0;
     }
     .exact-form-item {
       position: absolute; pointer-events: auto; box-sizing: border-box;
-      font-family: system-ui, sans-serif;
+      font-family: system-ui, sans-serif; margin: 0; padding: 0;
+      display: flex; align-items: center;
+    }
+    .exact-form-item > input[type="checkbox"],
+    .exact-form-item > input[type="radio"],
+    .exact-form-item > input[type="range"],
+    .exact-form-item > input[type="color"] {
+      width: 100%; height: 100%; margin: 0; padding: 0;
+      display: block; box-sizing: border-box;
     }
     .exact-form-item input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
     .exact-form-item textarea,
     .exact-form-item select {
-      width: 100%; height: 100%; box-sizing: border-box;
+      width: 100%; height: 100%; box-sizing: border-box; margin: 0;
       border: 1.5px solid #2563eb; border-radius: 3px;
       background: rgba(255, 255, 255, 0.94); color: #0f172a;
-      font: 12px/1.3 system-ui, sans-serif; padding: 2px 5px;
+      font: 12px/1.25 system-ui, sans-serif; padding: 1px 5px;
     }
     .exact-form-item textarea { resize: none; }
     .exact-form-item button {
-      width: 100%; height: 100%; box-sizing: border-box;
+      width: 100%; height: 100%; box-sizing: border-box; margin: 0;
       border: 1px solid #1d4ed8; border-radius: 4px;
-      background: #2563eb; color: #fff; font: 600 11px system-ui, sans-serif;
-      cursor: pointer; padding: 0 6px;
+      background: #2563eb; color: #fff; font: 600 10.5px/1 system-ui, sans-serif;
+      cursor: pointer; padding: 0 6px; white-space: nowrap;
     }
     .exact-form-item .exact-ce {
-      width: 100%; height: 100%; box-sizing: border-box; overflow: auto;
+      width: 100%; height: 100%; box-sizing: border-box; overflow: auto; margin: 0;
       border: 1.5px dashed #0284c7; border-radius: 3px;
       background: rgba(255, 255, 255, 0.94); color: #0f172a;
-      font: 12px/1.3 system-ui, sans-serif; padding: 3px 5px; user-select: text;
+      font: 11px/1.25 system-ui, sans-serif; padding: 2px 5px; user-select: text;
     }
     .exact-form-item details {
-      width: 100%; height: 100%; overflow: auto;
-      background: rgba(248, 250, 252, 0.96); border: 1px solid #94a3b8;
-      border-radius: 3px; padding: 2px 5px; font: 11px/1.3 system-ui, sans-serif; color: #0f172a;
+      width: 100%; height: 100%; overflow: auto; box-sizing: border-box; margin: 0;
+      background: #f8fafc; border: 1px solid #94a3b8;
+      border-radius: 3px; padding: 1px 5px; font: 10.5px/1.25 system-ui, sans-serif; color: #0f172a;
     }
     .exact-form-item .exact-pad {
       width: 100%; height: 100%; box-sizing: border-box;
@@ -350,9 +413,33 @@ function injectExactStyles() {
     .exact-form-item .exact-pad svg { width: 100%; height: 100%; display: block; pointer-events: none; }
     .exact-form-item.graded-pass > * { border-color: #16a34a !important; box-shadow: 0 0 0 1px #16a34a; }
     .exact-form-item.graded-fail > * { border-color: #dc2626 !important; box-shadow: 0 0 0 1px #dc2626; }
+    .exact-link-hit {
+      position: absolute; pointer-events: auto; display: block;
+      background: transparent; border: none; border-bottom: 1.5px solid transparent;
+      border-radius: 2px; cursor: pointer; z-index: 2; box-sizing: border-box; text-decoration: none;
+      transition: background-color 0.12s ease, border-color 0.12s ease;
+    }
+    .exact-link-hit:hover, .exact-link-hit:focus-visible {
+      background: rgba(37, 99, 235, 0.13);
+      border-bottom-color: rgba(37, 99, 235, 0.85);
+      outline: none;
+    }
+    .exact-form-layer.links-passthrough .exact-link-hit {
+      pointer-events: none !important;
+    }
+    @keyframes exactAnchorPulse {
+      0% { background: rgba(37, 99, 235, 0.28); outline: 2px solid rgba(37, 99, 235, 0.65); }
+      70% { background: rgba(37, 99, 235, 0.14); outline: 2px solid rgba(37, 99, 235, 0.3); }
+      100% { background: transparent; outline: 2px solid transparent; }
+    }
+    .exact-anchor-pulse {
+      position: absolute; left: 2%; right: 2%; height: 32px; border-radius: 4px;
+      pointer-events: none; z-index: 2;
+      animation: exactAnchorPulse 1.4s ease-out forwards;
+    }
 
     .exact-watermark {
-      position: absolute; inset: 0; z-index: 7; pointer-events: none;
+      position: absolute; inset: 0; z-index: 8; pointer-events: none;
       display: flex; align-items: flex-end; justify-content: center;
       padding: 6px; font: 9px/1 monospace; color: rgba(30, 41, 59, 0.34);
       letter-spacing: 0.04em; overflow: hidden;
@@ -447,13 +534,14 @@ export class ExactEpubReader {
     // null = Fit mode (auto-fits narrow viewports like 390px phone cleanly)
     this.userZoom = options.zoom === null || options.zoom === 'fit' || options.zoom === undefined
       ? null
-      : clamp(Number(options.zoom) || 1, 0.25, 4);
+      : clamp(Number(options.zoom) || 1, 0.25, 10);
     this.zoom = this.userZoom ?? 1.0;
     this.currentScale = 1.0;
     this.paginated = options.paginated !== undefined ? Boolean(options.paginated) : true;
     this.theme = options.theme || 'light';
     this.enablePdfPreview = options.enablePdfPreview !== undefined ? Boolean(options.enablePdfPreview) : true;
-    this.viewMode = options.viewMode === 'pdf' ? 'pdf' : 'tiles'; // 'tiles' | 'pdf'
+    this.viewMode = options.viewMode === 'tiles' ? 'tiles' : 'pdf'; // Vector PDF default; auto-falls back to 'tiles'
+    this.blendFallback = options.blendFallback || (this._detectSafariBlendFallback() ? 'alpha' : 'blend');
     this._pdfDocs = new Map();
 
     this.onChange = options.onChange || null;
@@ -511,6 +599,8 @@ export class ExactEpubReader {
     this.formGrades = {}; // fieldId -> { ok, score, maxScore }
     this._formSaveTimer = null;
     this._progressSaveTimer = null;
+    this._progressSeq = 0;
+    this._initialUrlHandled = false;
     this._pendingFormFields = new Set();
 
     // Scroll mode slots
@@ -518,6 +608,7 @@ export class ExactEpubReader {
     this._scrollActiveOrder = []; // LRU of loaded slots (max 7)
     this._scrollObserver = null;
     this._scrollRaf = 0;
+    this._suppressScrollSync = false;
 
     // TTS state
     this.ttsPlaying = false;
@@ -552,10 +643,29 @@ export class ExactEpubReader {
     this._initResizeAndDpr();
   }
 
+  _detectSafariBlendFallback() {
+    if (typeof navigator === 'undefined') return false;
+    const ua = navigator.userAgent || '';
+    const isSafariEngine = /AppleWebKit\//i.test(ua) && !/(Chrome|Chromium|Edg|OPR|Firefox|FxiOS)\//i.test(ua);
+    if (!isSafariEngine) return false;
+    const m = /Version\/(\d+)/i.exec(ua);
+    // Colibrio v5 reports Safari 26 renders mix-blend-mode: multiply opaque over PDFs
+    return m ? Number(m[1]) >= 26 : false;
+  }
+
+  setBlendFallback(mode) {
+    this.blendFallback = mode === 'alpha' ? 'alpha' : 'blend';
+    if (this.shell) {
+      if (this.blendFallback === 'alpha') this.shell.dataset.blendFallback = 'alpha';
+      else delete this.shell.dataset.blendFallback;
+    }
+  }
+
   _buildDom() {
     this.container.innerHTML = '';
     this.shell = document.createElement('div');
     this.shell.className = 'exact-shell';
+    if (this.blendFallback === 'alpha') this.shell.dataset.blendFallback = 'alpha';
     this.shell.dataset.theme = this.theme;
     this.shell.tabIndex = -1;
 
@@ -574,6 +684,7 @@ export class ExactEpubReader {
 
     this.bookSelect = document.createElement('select');
     this.bookSelect.setAttribute('aria-label', 'Pre-paginated book');
+    this.bookSelect.style.maxWidth = '190px';
     this.topbar.appendChild(this.bookSelect);
 
     this.pageJumpInput = document.createElement('input');
@@ -587,13 +698,15 @@ export class ExactEpubReader {
     this.thumbBtn = mkBtn('Thumbs', 'Toggle page thumbnails');
     this.bookmarkBtn = mkBtn('☆', 'Bookmark this page');
     this.searchBtn = mkBtn('Search', 'Search in book (Ctrl/Cmd+F)');
-    this.topbar.append(this.thumbBtn, this.bookmarkBtn, this.searchBtn);
+    this.topbar.append(this.searchBtn);
 
     const sep1 = document.createElement('span');
     sep1.className = 'exact-sep';
     this.topbar.appendChild(sep1);
 
     this.toolButtons = {};
+    const primaryTools = new Set(['select', 'highlight', 'pen']);
+    const secondaryToolEls = [];
     for (const [id, label, tip] of [
       ['select', 'Select', 'Select text by cluster'],
       ['highlight', 'HL', 'Highlight selection'],
@@ -607,7 +720,8 @@ export class ExactEpubReader {
       btn.dataset.tool = id;
       if (id === this.tool) btn.classList.add('active');
       this.toolButtons[id] = btn;
-      this.topbar.appendChild(btn);
+      if (primaryTools.has(id)) this.topbar.appendChild(btn);
+      else secondaryToolEls.push(btn);
     }
 
     this.hlSwatches = {};
@@ -616,13 +730,16 @@ export class ExactEpubReader {
       sw.type = 'button';
       sw.className = `exact-swatch${cname === this.highlightColor ? ' active' : ''}`;
       sw.style.background = cssVal.replace(/0\.\d+\)$/, '0.95)');
-      sw.title = `Highlight color: ${cname}`;
+      sw.title = `Highlight color: ${cname} (click to highlight)`;
       sw.setAttribute('aria-label', `Highlight color ${cname}`);
       sw.addEventListener('click', () => {
         this.highlightColor = cname;
         for (const [k, el] of Object.entries(this.hlSwatches)) el.classList.toggle('active', k === cname);
         if (this.selection && this.getSelectedText()) {
           this._commitHighlightFromSelection();
+        } else {
+          this.setTool('highlight');
+          this._showToast(`Highlight (${cname}) — drag across text`);
         }
       });
       this.hlSwatches[cname] = sw;
@@ -632,7 +749,7 @@ export class ExactEpubReader {
     this.undoBtn = mkBtn('Undo', 'Undo last mark', () => this.undo());
     this.redoBtn = mkBtn('Redo', 'Redo mark', () => this.redo());
     this.clearPageBtn = mkBtn('Clear', 'Clear ink & shapes on this page', () => this.clearPageMarks());
-    this.topbar.append(this.undoBtn, this.redoBtn, this.clearPageBtn);
+    this.topbar.append(this.undoBtn, this.redoBtn);
 
     const sep2 = document.createElement('span');
     sep2.className = 'exact-sep';
@@ -670,34 +787,62 @@ export class ExactEpubReader {
     }
 
     this.fitBtn = mkBtn('Fit', 'Fit page to viewport width', () => this.setZoom(null));
+    this.moreBtn = mkBtn('Tools ▾', 'More reader tools (shapes, read aloud, flashcards, theme, etc.)', () => {
+      const open = this.moreMenuEl.classList.toggle('hidden');
+      this.moreBtn.classList.toggle('active', !open);
+    });
 
-    this.topbar.append(
-      this.notesBtn, this.ttsBtn, this.ttsRateSelect, this.dictBtn,
-      this.cardsBtn, this.voiceBtn, this.exportBtn, this.playlistsBtn,
-      this.gradeBtn, this.themeSelect, this.fitBtn,
-    );
-
-    // Hide incomplete PDF.js toggle by default unless explicitly opted in
     if (this.enablePdfPreview) {
       this.pdfBtn = mkBtn('Vector (PDF.js)', 'Switch between raster tiles and true vector PDF.js rendering');
       this.pdfBtn.classList.toggle('active', this.viewMode === 'pdf');
-      this.topbar.appendChild(this.pdfBtn);
     }
 
-    // --- Intercepted Ctrl+F / Cmd+F Search Bar ---
+    this.topbar.append(this.notesBtn, this.fitBtn, this.gradeBtn, this.moreBtn);
+
+    // Collapsible secondary tools popover (keeps the primary bar clean & single-line)
+    this.moreMenuEl = document.createElement('div');
+    this.moreMenuEl.className = 'exact-more-menu hidden';
+    const mkGroup = (label, els) => {
+      const g = document.createElement('div');
+      g.className = 'exact-more-group';
+      const lbl = document.createElement('div');
+      lbl.className = 'exact-more-label';
+      lbl.textContent = label;
+      g.append(lbl, ...els);
+      return g;
+    };
+    this.moreMenuEl.append(
+      mkGroup('Navigation', [this.thumbBtn, this.bookmarkBtn]),
+      mkGroup('Draw & Edit', [...secondaryToolEls, this.clearPageBtn]),
+      mkGroup('Study', [this.ttsBtn, this.ttsRateSelect, this.dictBtn, this.cardsBtn, this.voiceBtn, this.playlistsBtn, this.exportBtn]),
+      mkGroup('Display', [this.themeSelect, ...(this.pdfBtn ? [this.pdfBtn] : [])]),
+    );
+
+    // --- Intercepted Ctrl+F / Cmd+F Floating Search Bar ---
     this.searchBar = document.createElement('div');
     this.searchBar.className = 'exact-search-bar hidden';
+    this.searchBar.setAttribute('role', 'search');
+    const sIcon = document.createElement('span');
+    sIcon.className = 'exact-search-icon';
+    sIcon.textContent = '⌕';
+    sIcon.setAttribute('aria-hidden', 'true');
     this.searchInput = document.createElement('input');
     this.searchInput.type = 'search';
     this.searchInput.placeholder = 'Find in book…';
     this.searchInput.setAttribute('aria-label', 'Search in book');
+    this.searchCaseSensitive = false;
+    this.searchCaseBtn = mkBtn('Aa', 'Match case', () => {
+      this.searchCaseSensitive = !this.searchCaseSensitive;
+      this.searchCaseBtn.classList.toggle('active', this.searchCaseSensitive);
+      if (this.searchInput.value.trim().length >= 2) this.runSearch(this.searchInput.value);
+    });
     this.searchCount = document.createElement('span');
     this.searchCount.className = 'exact-search-count';
     this.searchCount.textContent = '0/0';
-    this.searchPrevBtn = mkBtn('↑', 'Previous match', () => this._stepSearch(-1));
-    this.searchNextBtn = mkBtn('↓', 'Next match', () => this._stepSearch(1));
+    this.searchPrevBtn = mkBtn('↑', 'Previous match (Shift+Enter)', () => this._stepSearch(-1));
+    this.searchNextBtn = mkBtn('↓', 'Next match (Enter)', () => this._stepSearch(1));
     this.searchCloseBtn = mkBtn('×', 'Close search (Esc)', () => this.closeSearch());
-    this.searchBar.append(this.searchInput, this.searchCount, this.searchPrevBtn, this.searchNextBtn, this.searchCloseBtn);
+    this.searchBar.append(sIcon, this.searchInput, this.searchCaseBtn, this.searchCount, this.searchPrevBtn, this.searchNextBtn, this.searchCloseBtn);
 
     // --- Main Body ---
     this.body = document.createElement('div');
@@ -754,7 +899,7 @@ export class ExactEpubReader {
 
     this.viewport.append(this.sizer, this.scrollStrip);
     this.body.append(this.thumbsEl, this.viewport, this.drawerEl, this.popoverEl);
-    this.shell.append(this.topbar, this.searchBar, this.body, this.toastEl, this.announcer);
+    this.shell.append(this.topbar, this.moreMenuEl, this.searchBar, this.body, this.toastEl, this.announcer);
     this.container.appendChild(this.shell);
   }
 
@@ -783,7 +928,7 @@ export class ExactEpubReader {
     inkWrap.className = 'exact-ink-wrap';
     const inkSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     inkSvg.setAttribute('class', 'exact-ink-layer');
-    inkSvg.setAttribute('preserveAspectRatio', 'none');
+    inkSvg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
     inkWrap.appendChild(inkSvg);
 
     const formLayer = document.createElement('div');
@@ -853,26 +998,46 @@ export class ExactEpubReader {
     });
     on(this.searchInput, 'input', () => {
       const q = this.searchInput.value.trim();
+      clearTimeout(this._searchDebounceTimer);
       if (!q) {
         this.searchQuery = '';
         this.searchMatches = [];
         this.searchIndex = -1;
         this.searchCount.textContent = '0/0';
         this._refreshVisibleHighlights();
+        return;
+      }
+      if (q.length >= 2) {
+        this._searchDebounceTimer = setTimeout(() => {
+          if (!this._destroyed && this.searchOpen && this.searchInput.value.trim() === q) {
+            this.runSearch(q);
+          }
+        }, 180);
       }
     });
 
-    // Global key handling: Ctrl/Cmd+F search, Shift+Arrow selection extend, Escape clear
+    // Capture-phase Ctrl/Cmd+F interceptor: ALWAYS focuses our custom search bar (never native browser find!)
+    const onCtrlF = (e) => {
+      if (this._destroyed || !this.shell.isConnected) return;
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        e.stopPropagation();
+        const selSeed = this.getSelectedText().trim().slice(0, 60);
+        this.openSearch(selSeed || '');
+      }
+    };
+    window.addEventListener('keydown', onCtrlF, true);
+    this._unsubs.push(() => window.removeEventListener('keydown', onCtrlF, true));
+
+    // Global key handling: Shift+Arrow selection extend, Escape clear
     on(window, 'keydown', (e) => {
       if (this._destroyed || !this.shell.isConnected) return;
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
-        e.preventDefault();
-        this.openSearch();
-        return;
-      }
       if (isEditableTarget(document.activeElement)) return;
       if (e.key === 'Escape') {
-        if (!this.popoverEl.classList.contains('hidden')) {
+        if (this.moreMenuEl && !this.moreMenuEl.classList.contains('hidden')) {
+          this.moreMenuEl.classList.add('hidden');
+          this.moreBtn?.classList.remove('active');
+        } else if (!this.popoverEl.classList.contains('hidden')) {
           this.popoverEl.classList.add('hidden');
         } else if (this.searchOpen) {
           this.closeSearch();
@@ -932,15 +1097,135 @@ export class ExactEpubReader {
       () => this.currentPage,
     );
 
-    // Viewport scroll listener for Scroll mode
+    // Back/Forward browser history navigation for real hyperlink jumps inside Original Pages (Mode 2)
+    on(window, 'popstate', () => {
+      if (this._destroyed || !this.manifest) return;
+      try {
+        const sp = new URLSearchParams(window.location.search);
+        const urlBook = sp.get('book');
+        if (urlBook && urlBook !== this.bookId) return;
+        const rawPage = parseInt(sp.get('page') || '', 10);
+        if (Number.isFinite(rawPage) && rawPage >= 1) {
+          this.goToPage(rawPage - 1);
+          const sec = (sp.get('section') || '').trim();
+          if (sec) this._pendingAnchorHighlight = sec;
+        }
+      } catch { /* ignore */ }
+    });
+
+    // Viewport scroll listener for Scroll mode + tiled high-zoom Vector PDF re-rendering
     on(this.viewport, 'scroll', () => {
-      if (this.paginated) return;
-      if (this._scrollRaf) return;
+      if (this.paginated) {
+        if (this.viewMode === 'pdf' && this._pdfTiledMode) {
+          clearTimeout(this._pdfTileScrollTimer);
+          this._pdfTileScrollTimer = setTimeout(() => {
+            if (!this._destroyed && this.paginated && this.manifest?.pages?.[this.currentPage]) {
+              this._renderPdfPage(this.manifest.pages[this.currentPage], this.renderTurn).catch(() => {});
+            }
+          }, 90);
+        }
+        return;
+      }
+      if (this._suppressScrollSync || this._scrollRaf) return;
       this._scrollRaf = requestAnimationFrame(() => {
         this._scrollRaf = 0;
-        this._onScrollUpdate();
+        if (!this._suppressScrollSync) this._onScrollUpdate();
       });
     }, { passive: true });
+
+    // Close Tools popover on outside click
+    on(document, 'pointerdown', (e) => {
+      if (!this.moreMenuEl || this.moreMenuEl.classList.contains('hidden')) return;
+      if (this.moreMenuEl.contains(e.target) || this.moreBtn.contains(e.target)) return;
+      this.moreMenuEl.classList.add('hidden');
+      this.moreBtn.classList.remove('active');
+    });
+
+    // Two-finger trackpad pinch-to-zoom (Ctrl/Meta + wheel) & Safari gesture zoom, anchored AT the cursor!
+    // Works cleanly in BOTH Paginated mode and Scroll mode without switching modes or resetting page!
+    const applyPinchZoom = (nextZoom, clientX, clientY) => {
+      const clamped = clamp(nextZoom, 0.25, 10);
+      const oldScale = Math.max(0.05, this.currentScale || 1);
+      if (Math.abs(clamped - oldScale) < 0.002) return;
+      const vpRect = this.viewport.getBoundingClientRect();
+      const cx = clientX - vpRect.left;
+      const cy = clientY - vpRect.top;
+
+      if (this.paginated) {
+        const sizerRect = this.sizer.getBoundingClientRect();
+        const docX = (clientX - sizerRect.left) / oldScale;
+        const docY = (clientY - sizerRect.top) / oldScale;
+
+        this.userZoom = clamped;
+        this._applyScale();
+
+        const newScale = Math.max(0.05, this.currentScale || clamped);
+        const newSizerRect = this.sizer.getBoundingClientRect();
+        const desiredLeft = newSizerRect.left + docX * newScale - vpRect.left;
+        const desiredTop = newSizerRect.top + docY * newScale - vpRect.top;
+        this.viewport.scrollLeft += desiredLeft - cx;
+        this.viewport.scrollTop += desiredTop - cy;
+      } else {
+        // Scroll mode: anchor to the exact slot under cursor (fallback: currentPage slot)
+        const anchorSlot = this._scrollSlots.get(this.currentPage);
+        let targetEl = anchorSlot?.el || null;
+        for (const slot of this._scrollSlots.values()) {
+          const r = slot.el.getBoundingClientRect();
+          if (clientY >= r.top && clientY <= r.bottom) { targetEl = slot.el; break; }
+        }
+        const prevRect = targetEl ? targetEl.getBoundingClientRect() : null;
+        const relX = prevRect && prevRect.width > 0 ? (clientX - prevRect.left) / prevRect.width : 0.5;
+        const relY = prevRect && prevRect.height > 0 ? (clientY - prevRect.top) / prevRect.height : 0;
+
+        this._suppressScrollSync = true;
+        this.userZoom = clamped;
+        this._applyScale();
+
+        if (targetEl) {
+          const nextRect = targetEl.getBoundingClientRect();
+          const desiredLeft = nextRect.left + relX * nextRect.width - vpRect.left;
+          const desiredTop = nextRect.top + relY * nextRect.height - vpRect.top;
+          this.viewport.scrollLeft += desiredLeft - cx;
+          this.viewport.scrollTop += desiredTop - cy;
+        }
+        requestAnimationFrame(() => { this._suppressScrollSync = false; });
+      }
+
+      this._emitChange();
+      clearTimeout(this._pinchRenderTimer);
+      this._pinchRenderTimer = setTimeout(() => {
+        if (this._destroyed) return;
+        if (!this.paginated || this.viewMode === 'tiles') {
+          this._updateTileResolution();
+        } else if (this.viewMode === 'pdf' && this.enablePdfPreview && this.manifest?.pages?.[this.currentPage]) {
+          this._renderPdfPage(this.manifest.pages[this.currentPage], this.renderTurn).catch(() => {});
+        }
+      }, 65);
+    };
+
+    on(this.viewport, 'wheel', (e) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const factor = Math.exp(-e.deltaY * 0.008);
+      applyPinchZoom((this.currentScale || 1) * factor, e.clientX, e.clientY);
+    }, { passive: false });
+
+    // Safari / macOS WebKit native trackpad gesture pinch
+    let gestureBaseZoom = 1;
+    let gesturePt = { x: 0, y: 0 };
+    on(this.viewport, 'gesturestart', (e) => {
+      e.preventDefault();
+      gestureBaseZoom = this.currentScale || 1;
+      gesturePt = { x: e.clientX || (this.viewport.getBoundingClientRect().left + this.viewport.clientWidth / 2), y: e.clientY || (this.viewport.getBoundingClientRect().top + this.viewport.clientHeight / 2) };
+    }, { passive: false });
+    on(this.viewport, 'gesturechange', (e) => {
+      e.preventDefault();
+      applyPinchZoom(gestureBaseZoom * (e.scale || 1), gesturePt.x, gesturePt.y);
+    }, { passive: false });
+    on(this.viewport, 'gestureend', (e) => {
+      e.preventDefault();
+    }, { passive: false });
   }
 
   _bindImageRetry(img, getPageIdx) {
@@ -987,6 +1272,8 @@ export class ExactEpubReader {
       if (this.tool === 'select' || this.tool === 'highlight') {
         if (!td || !td.words.length) return;
         e.preventDefault();
+        // Clear any stray native browser selection so custom backwards/forward selection never fights it
+        try { window.getSelection()?.removeAllRanges?.(); } catch { /* ignore */ }
         interactionLayer.setPointerCapture?.(e.pointerId);
         const pos = this._hitTestCluster(pt.x, pt.y, td);
         if (!pos) return;
@@ -1085,11 +1372,38 @@ export class ExactEpubReader {
       if (this.activeShape) {
         const pt = toPagePt(e);
         this.activeShape.x1 = pt.u;
-        this.activeShape.y1 = pt.v;
-        if (this.activeShape.kind === 'underline') {
-          this.activeShape.y1 = this.activeShape.y0;
+        this.activeShape.y1 = this.activeShape.kind === 'underline' ? this.activeShape.y0 : pt.v;
+        // O(1) in-place SVG attribute update (never destroys/rebuilds the whole SVG during drag!)
+        if (!this._shapeRaf) {
+          this._shapeRaf = requestAnimationFrame(() => {
+            this._shapeRaf = 0;
+            if (!this.activeShape) return;
+            const el = this.activeShapeEl;
+            if (el) {
+              const { width: W, height: H } = this._getPageSize(pi);
+              const x0 = this.activeShape.x0 * W;
+              const y0 = this.activeShape.y0 * H;
+              const x1 = this.activeShape.x1 * W;
+              const y1 = this.activeShape.y1 * H;
+              if (this.activeShape.kind === 'underline') {
+                el.setAttribute('x2', String(x1));
+                el.setAttribute('y2', String(y1));
+              } else if (this.activeShape.kind === 'rect') {
+                el.setAttribute('x', String(Math.min(x0, x1)));
+                el.setAttribute('y', String(Math.min(y0, y1)));
+                el.setAttribute('width', String(Math.abs(x1 - x0)));
+                el.setAttribute('height', String(Math.abs(y1 - y0)));
+              } else if (this.activeShape.kind === 'ellipse') {
+                el.setAttribute('cx', String((x0 + x1) / 2));
+                el.setAttribute('cy', String((y0 + y1) / 2));
+                el.setAttribute('rx', String(Math.abs(x1 - x0) / 2));
+                el.setAttribute('ry', String(Math.abs(y1 - y0) / 2));
+              }
+            } else {
+              this._renderInkOnPage(pi);
+            }
+          });
         }
-        this._renderInkOnPage(pi);
         return;
       }
       if (this._erasing && this.tool === 'eraser') {
@@ -1115,8 +1429,12 @@ export class ExactEpubReader {
         }
       }
       if (this.activeShape) {
+        if (this._shapeRaf) { cancelAnimationFrame(this._shapeRaf); this._shapeRaf = 0; }
         const shape = this.activeShape;
         this.activeShape = null;
+        this.activeShapeEl = null;
+        this._renderInkOnPage(pi);
+        this._refreshThumbOverlay(pi);
         this._persistAnnotationsLocal();
         this._saveAnnotationServer('shape', pi, {}, shape);
         this._emitChange();
@@ -1126,7 +1444,7 @@ export class ExactEpubReader {
     interactionLayer.addEventListener('pointerup', endInteraction);
     interactionLayer.addEventListener('pointercancel', endInteraction);
 
-    // Ink wrap: freehand pen using coalesced pointer events in page units
+    // Ink wrap: freehand pen using coalesced pointer events in page units + O(1) rAF path updates
     inkWrap.addEventListener('pointerdown', (e) => {
       if (this.tool !== 'pen') return;
       e.preventDefault();
@@ -1153,13 +1471,34 @@ export class ExactEpubReader {
         const pt = toPagePt(ev);
         this.activeStroke.pts.push([pt.u, pt.v, pt.p]);
       }
-      this._renderInkOnPage(pi);
+      // Invalidate active stroke cache and update ONLY that single <path> inside rAF (60fps!)
+      this.activeStroke._cachedD = '';
+      if (!this._inkRaf) {
+        this._inkRaf = requestAnimationFrame(() => {
+          this._inkRaf = 0;
+          if (!this.activeStroke) return;
+          const pathEl = this.activeStrokeEl;
+          if (pathEl) {
+            const { width: W, height: H } = this._getPageSize(pi);
+            const ptsPx = this.activeStroke.pts.map(([u, v, p]) => [u * W, v * H, p ?? 0.5]);
+            const sizePx = Math.max(1.5, (this.activeStroke.widthNorm || 0.006) * W);
+            const outline = getStroke(ptsPx, {
+              size: sizePx, thinning: 0.5, smoothing: 0.5, streamline: 0.5, simulatePressure: false,
+            });
+            pathEl.setAttribute('d', getSvgPathFromStroke(outline));
+          } else {
+            this._renderInkOnPage(pi);
+          }
+        });
+      }
     });
     const endStroke = () => {
       if (!this.activeStroke) return;
+      if (this._inkRaf) { cancelAnimationFrame(this._inkRaf); this._inkRaf = 0; }
       const pi = getPageIdx();
       const stroke = this.activeStroke;
       this.activeStroke = null;
+      this.activeStrokeEl = null;
       // Simplify dense ink polylines via Rust/WASM Ramer-Douglas-Peucker when loaded
       if (_rustWasmMod && typeof _rustWasmMod.mode2_simplify_stroke_rdp === 'function' && stroke.pts.length > 6) {
         try {
@@ -1181,6 +1520,9 @@ export class ExactEpubReader {
           // keep raw pts
         }
       }
+      stroke._cachedD = '';
+      this._renderInkOnPage(pi);
+      this._refreshThumbOverlay(pi);
       this._persistAnnotationsLocal();
       this._saveAnnotationServer('ink', pi, {}, stroke);
       this._emitChange();
@@ -1280,6 +1622,20 @@ export class ExactEpubReader {
     return u1 || u2 || u3 || u4 || '';
   }
 
+  _syncFormLayerScale(formLayer, pageW, pageH, cssW, cssH) {
+    if (!formLayer) return;
+    const w = Math.max(1, pageW);
+    const h = Math.max(1, pageH);
+    const sx = cssW / w;
+    const sy = cssH / h;
+    formLayer.style.width = `${w}px`;
+    formLayer.style.height = `${h}px`;
+    formLayer.style.transformOrigin = '0 0';
+    formLayer.style.transform = (Math.abs(sx - 1) < 0.001 && Math.abs(sy - 1) < 0.001)
+      ? 'none'
+      : `scale(${sx}, ${sy})`;
+  }
+
   _applyScale() {
     const { width: pageW, height: pageH } = this._getPageSize(this.currentPage);
     const scale = this._computeScale(pageW);
@@ -1287,8 +1643,9 @@ export class ExactEpubReader {
     this.zoom = scale;
 
     if (this.paginated) {
-      // Size pageBox directly to scaled CSS pixels (NO transform: scale()!)
-      // so Chromium decodes 3x/4x lossless PNGs straight into native physical pixels without compositor blur.
+      // Size pageBox directly to scaled CSS pixels (NO transform: scale() on PDF/image!)
+      // while keeping .exact-form-layer in native W×H units scaled proportionally so
+      // inputs, checkboxes, radios, range sliders, color pickers, buttons & fonts NEVER overflow or shrink!
       const sW = Math.round(pageW * scale);
       const sH = Math.round(pageH * scale);
       this.pageBox.style.width = `${sW}px`;
@@ -1296,6 +1653,7 @@ export class ExactEpubReader {
       this.pageBox.style.transform = 'none';
       this.sizer.style.width = `${sW}px`;
       this.sizer.style.height = `${sH}px`;
+      this._syncFormLayerScale(this.formLayer, pageW, pageH, sW, sH);
     } else {
       for (const [idx, slot] of this._scrollSlots.entries()) {
         const sz = this._getPageSize(idx);
@@ -1308,6 +1666,7 @@ export class ExactEpubReader {
           slot.els.pageBox.style.width = `${sW}px`;
           slot.els.pageBox.style.height = `${sH}px`;
           slot.els.pageBox.style.transform = 'none';
+          this._syncFormLayerScale(slot.els.formLayer, sz.width, sz.height, sW, sH);
         }
       }
       this.documentHeight = this.scrollStrip.scrollHeight || this.documentHeight;
@@ -1350,8 +1709,16 @@ export class ExactEpubReader {
       els.interactionLayer.classList.toggle('shape-mode', this.tool === 'underline' || this.tool === 'rect' || this.tool === 'ellipse');
       els.interactionLayer.classList.toggle('eraser-mode', this.tool === 'eraser');
       els.inkWrap.classList.toggle('drawing', this.tool === 'pen');
+      // When drawing shapes (underline/rect/ellipse) or erasing, put interactionLayer ABOVE formLayer
+    // so dragging across inputs draws the shape cleanly instead of focusing inputs!
+    if (this.tool === 'underline' || this.tool === 'rect' || this.tool === 'ellipse' || this.tool === 'eraser') {
+      els.interactionLayer.style.zIndex = '7';
+    } else {
+      els.interactionLayer.style.zIndex = '4';
+    }
+      if (els.formLayer) els.formLayer.classList.toggle('links-passthrough', this.tool !== 'select');
     };
-    apply({ interactionLayer: this.interactionLayer, inkWrap: this.inkWrap });
+    apply({ interactionLayer: this.interactionLayer, inkWrap: this.inkWrap, formLayer: this.formLayer });
     for (const slot of this._scrollSlots.values()) {
       if (slot.els) apply(slot.els);
     }
@@ -1472,7 +1839,7 @@ export class ExactEpubReader {
     for (const b of this.books) {
       const opt = document.createElement('option');
       opt.value = b.bookId;
-      opt.textContent = `${b.bookId} (${b.pageCount}p)`;
+      opt.textContent = `${b.title && b.title !== b.bookId ? b.title : b.bookId} (${b.pageCount}p)`;
       this.bookSelect.appendChild(opt);
     }
     const initial = this.bookId || (this.books[0] && this.books[0].bookId);
@@ -1484,6 +1851,9 @@ export class ExactEpubReader {
 
   async loadBook(bookId) {
     const loadTurn = ++this.renderTurn;
+    clearTimeout(this._progressSaveTimer);
+    this._progressSaveTimer = null;
+    this._progressSeq++;
     this.stopReadAloud();
     this.bookId = bookId;
     this.currentUrl = `/api/books/${encodeURIComponent(bookId)}/manifest`;
@@ -1522,11 +1892,39 @@ export class ExactEpubReader {
       this.pageMap = null;
     }
 
+    // Honor explicit URL ?page=N or ?section=ID on initial load instead of letting _loadProgress() override it
+    let explicitPage = null;
+    if (!this._initialUrlHandled && typeof window !== 'undefined') {
+      this._initialUrlHandled = true;
+      try {
+        const sp = new URLSearchParams(window.location.search);
+        const urlBook = sp.get('book');
+        if (!urlBook || urlBook === bookId) {
+          const rawPage = sp.get('page');
+          if (rawPage !== null && rawPage !== '') {
+            const pNum = parseInt(rawPage, 10);
+            if (Number.isFinite(pNum) && pNum >= 1) {
+              explicitPage = clamp(pNum - 1, 0, Math.max(0, (this.manifest?.pageCount || 1) - 1));
+            }
+          }
+          const urlSec = (sp.get('section') || '').trim();
+          if (explicitPage === null && urlSec && this.pageMap?.pages) {
+            const hit = this.pageMap.pages.find((p) => p.sectionId === urlSec || (Array.isArray(p.elementIds) && p.elementIds.includes(urlSec)));
+            if (hit && Number.isInteger(hit.pageIndex)) explicitPage = hit.pageIndex;
+          }
+        }
+      } catch {
+        // ignore URL parse error
+      }
+    }
+
     await Promise.all([
       this._loadAnnotations(),
       this._loadResponses(),
-      this._loadProgress(),
+      explicitPage !== null ? Promise.resolve() : this._loadProgress(),
     ]);
+    if (loadTurn !== this.renderTurn || this._destroyed) return;
+    if (explicitPage !== null) this.currentPage = explicitPage;
 
     this.pageJumpInput.max = String(this.manifest.pageCount || 1);
     if (this.thumbsOpen) this._populateThumbs();
@@ -1552,10 +1950,14 @@ export class ExactEpubReader {
   // --- Progress Persistence ---
   async _loadProgress() {
     if (!this.bookId) return;
+    const seqAtStart = this._progressSeq;
+    const bookAtStart = this.bookId;
     try {
-      const r = await fetch(`/api/books/${encodeURIComponent(this.bookId)}/progress`);
+      const r = await fetch(`/api/books/${encodeURIComponent(bookAtStart)}/progress`);
       if (!r.ok) return;
       const p = await r.json();
+      // Ignore stale response if user already navigated or switched books
+      if (seqAtStart !== this._progressSeq || this.bookId !== bookAtStart || this._destroyed) return;
       if (typeof p.pageIndex === 'number' && p.pageIndex >= 0 && p.pageIndex < (this.manifest?.pageCount || 1)) {
         this.currentPage = p.pageIndex;
       }
@@ -1567,15 +1969,20 @@ export class ExactEpubReader {
   _scheduleSaveProgress() {
     if (!this.bookId) return;
     clearTimeout(this._progressSaveTimer);
+    const seq = ++this._progressSeq;
+    const targetBook = this.bookId;
+    const targetPage = this.currentPage;
+    const targetMode = this.paginated ? 'paginated' : 'scroll';
     this._progressSaveTimer = setTimeout(async () => {
+      if (this._destroyed || seq !== this._progressSeq || this.bookId !== targetBook) return;
       try {
         const anchor = this.getCurrentAnchor();
-        await fetch(`/api/books/${encodeURIComponent(this.bookId)}/progress`, {
+        await fetch(`/api/books/${encodeURIComponent(targetBook)}/progress`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            pageIndex: this.currentPage,
-            mode: this.paginated ? 'paginated' : 'scroll',
+            pageIndex: targetPage,
+            mode: targetMode,
             spineHref: anchor.spineHref || '',
           }),
         });
@@ -1614,6 +2021,7 @@ export class ExactEpubReader {
             r,
             lang: w.lang || '',
             sp: w.sp === 0 ? 0 : 1,
+            wm: w.wm || 'horizontal-tb',
             clusters,
           });
         }
@@ -1720,35 +2128,64 @@ export class ExactEpubReader {
       const w = td.words[wi];
       const [rx, ry, rw, rh] = w.r;
       if (x >= rx - 3 && x <= rx + rw + 3 && y >= ry - 3 && y <= ry + rh + 3) {
-        const ci = this._nearestClusterInWord(x, w);
+        const ci = this._nearestClusterInWord(x, y, w);
         return { wi, ci };
       }
     }
-    // Nearest word fallback
+    // Nearest word fallback (axis-aware for vertical-rl / vertical-lr columns)
     let bestWi = 0;
     let bestDist = Infinity;
     for (let wi = 0; wi < td.words.length; wi++) {
-      const [rx, ry, rw, rh] = td.words[wi].r;
+      const w = td.words[wi];
+      const [rx, ry, rw, rh] = w.r;
       const cx = clamp(x, rx, rx + rw);
       const cy = clamp(y, ry, ry + rh);
-      // Weight vertical distance slightly higher to stick to line
-      const d = Math.hypot(x - cx, (y - cy) * 2.2);
+      const isVert = w.wm && w.wm.startsWith('vertical');
+      const d = isVert
+        ? Math.hypot((x - cx) * 2.2, y - cy)
+        : Math.hypot(x - cx, (y - cy) * 2.2);
       if (d < bestDist) {
         bestDist = d;
         bestWi = wi;
       }
     }
-    return { wi: bestWi, ci: this._nearestClusterInWord(x, td.words[bestWi]) };
+    return { wi: bestWi, ci: this._nearestClusterInWord(x, y, td.words[bestWi]) };
   }
 
-  _nearestClusterInWord(x, word) {
+  _nearestClusterInWord(x, y, word) {
     const cs = word.clusters || [];
     if (!cs.length) return 0;
-    for (let i = 0; i < cs.length; i++) {
-      const [, cx, cw] = cs[i];
-      if (x < cx + cw * 0.5) return i;
+    const isVert = word.wm && word.wm.startsWith('vertical');
+    if (isVert) {
+      const [, ry, , rh] = word.r || [0, 0, 0, 0];
+      const frac = clamp((y - ry) / Math.max(1, rh), 0, 1);
+      return Math.round(frac * cs.length);
     }
-    return cs.length;
+    const isRtl = word.dir === 'rtl';
+    const [rx, , rw] = word.r || [0, 0, 0, 0];
+    if (isRtl) {
+      if (x >= rx + rw) return 0;
+      if (x <= rx) return cs.length;
+      let best = 0;
+      let bestD = Infinity;
+      for (let i = 0; i <= cs.length; i++) {
+        const edgeX = i < cs.length ? (cs[i][1] + cs[i][2]) : cs[cs.length - 1][1];
+        const d = Math.abs(x - edgeX);
+        if (d < bestD) { bestD = d; best = i; }
+      }
+      return best;
+    }
+    // LTR: snap cleanly to nearest inter-cluster boundary (works identically forward & backward!)
+    if (x <= rx) return 0;
+    if (x >= rx + rw) return cs.length;
+    let best = 0;
+    let bestD = Infinity;
+    for (let i = 0; i <= cs.length; i++) {
+      const edgeX = i < cs.length ? cs[i][1] : (cs[cs.length - 1][1] + cs[cs.length - 1][2]);
+      const d = Math.abs(x - edgeX);
+      if (d < bestD) { bestD = d; best = i; }
+    }
+    return best;
   }
 
   _orderedSelection() {
@@ -1814,7 +2251,19 @@ export class ExactEpubReader {
       const slice = w.t.slice(u0, u1);
       if (slice) {
         parts.push(slice);
-        if (wi < ord.end.wi && w.sp === 1) parts.push(' ');
+        if (wi < ord.end.wi) {
+          if (w.sp === 1) {
+            parts.push(' ');
+          } else {
+            const nextW = td.words[wi + 1];
+            const isCjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(slice.slice(-1));
+            const curLine = td.lines?.length ? td.lines.findIndex((ln) => wi >= ln.words[0] && wi < ln.words[1]) : -1;
+            const nxtLine = nextW && td.lines?.length ? td.lines.findIndex((ln) => wi + 1 >= ln.words[0] && wi + 1 < ln.words[1]) : -1;
+            if (!isCjk && nextW && curLine >= 0 && nxtLine >= 0 && curLine !== nxtLine && !/[-‐‑–—]$/.test(slice)) {
+              parts.push(' ');
+            }
+          }
+        }
       }
     }
     this.selectedText = parts.join('');
@@ -2037,11 +2486,16 @@ export class ExactEpubReader {
   }
 
   // --- Ink (Page Units via perfect-freehand) & Shapes (SVG viewBox="0 0 W H") ---
-  _renderInkOnSvg(inkSvg, pageIndex) {
+  _renderInkOnSvg(inkSvg, pageIndex, isLiveOverlay = true) {
     if (!inkSvg) return;
     const { width: W, height: H } = this._getPageSize(pageIndex);
     inkSvg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+    inkSvg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
     while (inkSvg.firstChild) inkSvg.removeChild(inkSvg.firstChild);
+    if (isLiveOverlay) {
+      this.activeShapeEl = null;
+      this.activeStrokeEl = null;
+    }
 
     // Shapes first
     for (const sh of this.shapesByPage.get(pageIndex) || []) {
@@ -2079,25 +2533,38 @@ export class ExactEpubReader {
         el.setAttribute('stroke', sh.color || '#2563eb');
         el.setAttribute('stroke-width', String(sw));
       }
-      if (el) inkSvg.appendChild(el);
+      if (el) {
+        if (isLiveOverlay && sh === this.activeShape) this.activeShapeEl = el;
+        inkSvg.appendChild(el);
+      }
     }
 
-    // Freehand ink computed in PAGE UNITS (W×H) so stroke width is uniform & crisp
+    // Freehand ink computed ONCE in PAGE UNITS (W×H) & cached for instant O(1) zoom redraws!
     for (const s of this.strokesByPage.get(pageIndex) || []) {
       if (!s.pts || !s.pts.length) continue;
-      const ptsPx = s.pts.map(([u, v, p]) => [u * W, v * H, p ?? 0.5]);
-      const sizePx = Math.max(1.5, (s.widthNorm || 0.006) * W);
-      const outline = getStroke(ptsPx, {
-        size: sizePx,
-        thinning: 0.5,
-        smoothing: 0.5,
-        streamline: 0.5,
-        simulatePressure: false,
-      });
+      let d = s._cachedD;
+      if (!d || s._cachedW !== W || s._cachedH !== H) {
+        const ptsPx = s.pts.map(([u, v, p]) => [u * W, v * H, p ?? 0.5]);
+        const sizePx = Math.max(1.5, (s.widthNorm || 0.006) * W);
+        const outline = getStroke(ptsPx, {
+          size: sizePx,
+          thinning: 0.5,
+          smoothing: 0.5,
+          streamline: 0.5,
+          simulatePressure: false,
+        });
+        d = getSvgPathFromStroke(outline);
+        if (s !== this.activeStroke) {
+          s._cachedD = d;
+          s._cachedW = W;
+          s._cachedH = H;
+        }
+      }
       const pathEl = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-      pathEl.setAttribute('d', getSvgPathFromStroke(outline));
+      pathEl.setAttribute('d', d);
       pathEl.setAttribute('fill', s.color || '#1d4ed8');
       pathEl.setAttribute('fill-opacity', '0.88');
+      if (isLiveOverlay && s === this.activeStroke) this.activeStrokeEl = pathEl;
       inkSvg.appendChild(pathEl);
     }
   }
@@ -2140,6 +2607,7 @@ export class ExactEpubReader {
     this.highlightsByPage.set(pi, snap.highlights);
     this._renderInkOnPage(pi);
     this._refreshVisibleHighlights();
+    this._refreshThumbOverlay(pi);
     this._persistAnnotationsLocal();
     this._emitChange();
   }
@@ -2157,6 +2625,7 @@ export class ExactEpubReader {
     this.highlightsByPage.set(pi, snap.highlights);
     this._renderInkOnPage(pi);
     this._refreshVisibleHighlights();
+    this._refreshThumbOverlay(pi);
     this._persistAnnotationsLocal();
     this._emitChange();
   }
@@ -2176,6 +2645,7 @@ export class ExactEpubReader {
     this.strokesByPage.delete(pi);
     this.shapesByPage.delete(pi);
     this._renderInkOnPage(pi);
+    this._refreshThumbOverlay(pi);
     this._persistAnnotationsLocal();
     for (const id of removedIds) {
       if (id) this._deleteAnnotationServer(id);
@@ -2285,6 +2755,7 @@ export class ExactEpubReader {
     this._persistAnnotationsLocal();
     this._saveAnnotationServer('highlight', pi, { quote }, { color: hl.color, rectsNorm }, hl.id);
     this._refreshVisibleHighlights();
+    this._refreshThumbOverlay(pi);
     this.clearSelection();
     this._showToast(`Highlighted (${hl.color})`);
   }
@@ -2460,7 +2931,8 @@ export class ExactEpubReader {
       return;
     }
     try {
-      const r = await fetch(`/api/books/${encodeURIComponent(this.bookId)}/search?q=${encodeURIComponent(query)}`);
+      const csFlag = this.searchCaseSensitive ? '&caseSensitive=1' : '';
+      const r = await fetch(`/api/books/${encodeURIComponent(this.bookId)}/search?q=${encodeURIComponent(query)}${csFlag}`);
       if (!r.ok) {
         this._showToast(`Search unavailable (HTTP ${r.status})`);
         return;
@@ -2574,17 +3046,86 @@ export class ExactEpubReader {
     if (!formLayer) return;
     formLayer.innerHTML = '';
     const fields = formsData?.fields || formsData?.controls || [];
-    if (!fields.length) return;
+    const links = formsData?.links || [];
+    if (!fields.length && !links.length) {
+      this.gradeBtn.style.display = 'none';
+      return;
+    }
 
-    this.gradeBtn.style.display = 'inline-block';
+    if (fields.length && this.manifest?.hasAnswerKey) {
+      this.gradeBtn.style.display = 'inline-block';
+    } else {
+      this.gradeBtn.style.display = 'none';
+    }
     const { width: W, height: H } = this._getPageSize(pageIndex);
     const fW = Array.isArray(formsData.size) ? formsData.size[0] : W;
     const fH = Array.isArray(formsData.size) ? formsData.size[1] : H;
+    // Ensure formLayer is always in native W×H units scaled proportionally to the rendered pageBox
+    const boxRect = formLayer.parentElement ? {
+      w: parseFloat(formLayer.parentElement.style.width) || (W * this.currentScale),
+      h: parseFloat(formLayer.parentElement.style.height) || (H * this.currentScale),
+    } : { w: W * this.currentScale, h: H * this.currentScale };
+    this._syncFormLayerScale(formLayer, W, H, boxRect.w, boxRect.h);
     const frag = document.createDocumentFragment();
+
+    // Render generalized clickable EPUB hyperlinks from forms.json (works across ALL EPUBs, with or without forms!)
+    for (let li = 0; li < links.length; li++) {
+      const lk = links[li];
+      const href = String(lk.href || '').trim();
+      if (!href || /^(javascript|vbscript|data):/i.test(href)) continue;
+      const rawBox = lk.bbox || lk.r || lk.rect;
+      if (!Array.isArray(rawBox) || rawBox.length !== 4) continue;
+      const isNorm = rawBox.every((v) => Math.abs(v) <= 1.01);
+      const x = isNorm ? rawBox[0] * W : (rawBox[0] / fW) * W;
+      const y = isNorm ? rawBox[1] * H : (rawBox[1] / fH) * H;
+      const w = isNorm ? rawBox[2] * W : (rawBox[2] / fW) * W;
+      const h = isNorm ? rawBox[3] * H : (rawBox[3] / fH) * H;
+      const a = document.createElement('a');
+      a.className = 'exact-link-hit';
+      a.dataset.linkHref = href;
+      a.title = lk.text ? `${lk.text} (${href})` : href;
+      a.setAttribute('aria-label', lk.text || href);
+      a.style.left = `${(x / W) * 100}%`;
+      a.style.top = `${(y / H) * 100}%`;
+      a.style.width = `${(Math.max(4, w) / W) * 100}%`;
+      a.style.height = `${(Math.max(8, h) / H) * 100}%`;
+      // Track drag distance so dragging across link text selects cleanly instead of navigating!
+      let downPt = null;
+      a.addEventListener('pointerdown', (ev) => {
+        downPt = { x: ev.clientX, y: ev.clientY };
+      });
+      if (/^https?:\/\//i.test(href) || /^mailto:/i.test(href)) {
+        a.href = href;
+        if (/^https?:\/\//i.test(href)) {
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+        }
+        a.addEventListener('click', (ev) => {
+          if (downPt && Math.hypot(ev.clientX - downPt.x, ev.clientY - downPt.y) > 5) {
+            ev.preventDefault();
+            ev.stopPropagation();
+          }
+          downPt = null;
+        });
+      } else {
+        a.href = `#${href.replace(/^#/, '')}`;
+        a.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (downPt && Math.hypot(e.clientX - downPt.x, e.clientY - downPt.y) > 5) {
+            downPt = null;
+            return;
+          }
+          downPt = null;
+          this._navigateInBookLink(href);
+        });
+      }
+      frag.appendChild(a);
+    }
 
     for (let i = 0; i < fields.length; i++) {
       const f = fields[i];
-      const fieldId = String(f.id || f.domId || f.name || `f-${pageIndex}-${i}`);
+      const fieldId = String(f.domId || f.id || f.name || `f-${pageIndex}-${i}`);
       this._pendingFormFields.add(fieldId);
       const rawBox = f.bbox || f.r || f.rect || [0, 0, 0.1, 0.04];
       const isNorm = rawBox.every((v) => Math.abs(v) <= 1.01);
@@ -2596,10 +3137,11 @@ export class ExactEpubReader {
       const wrap = document.createElement('div');
       wrap.className = 'exact-form-item';
       wrap.dataset.fieldId = fieldId;
-      wrap.style.left = `${(x / W) * 100}%`;
-      wrap.style.top = `${(y / H) * 100}%`;
-      wrap.style.width = `${(Math.max(18, w) / W) * 100}%`;
-      wrap.style.height = `${(Math.max(18, h) / H) * 100}%`;
+      // Native page-unit pixel coordinates (formLayer itself scales proportionally via CSS transform!)
+      wrap.style.left = `${x}px`;
+      wrap.style.top = `${y}px`;
+      wrap.style.width = `${Math.max(10, w)}px`;
+      wrap.style.height = `${Math.max(10, h)}px`;
 
       const grade = this.formGrades?.[fieldId];
       const passed = typeof grade?.correct === 'boolean' ? grade.correct : grade?.ok;
@@ -2657,6 +3199,15 @@ export class ExactEpubReader {
         const el = document.createElement('div');
         el.className = 'exact-ce';
         el.contentEditable = 'plaintext-only';
+        // Older Firefox (<136) and legacy WebViews reject 'plaintext-only' and leave isContentEditable false
+        if (!el.isContentEditable) {
+          el.contentEditable = 'true';
+          el.addEventListener('paste', (ev) => {
+            ev.preventDefault();
+            const txt = ev.clipboardData?.getData('text/plain') || '';
+            try { document.execCommand('insertText', false, txt); } catch { el.textContent += txt; }
+          });
+        }
         el.textContent = String(val ?? '');
         if (f.label) el.setAttribute('aria-label', f.label);
         el.addEventListener('input', () => { this.formValues[fieldId] = el.textContent; this._scheduleSaveResponses(); });
@@ -2738,10 +3289,26 @@ export class ExactEpubReader {
         if (f.max !== undefined) el.max = String(f.max);
         if (f.step !== undefined) el.step = String(f.step);
         if (t === 'checkbox' || t === 'radio') {
+          if (t === 'radio' && f.name) el.name = `${pageIndex}:${f.name}`;
           el.checked = Object.prototype.hasOwnProperty.call(this.formValues, fieldId)
             ? Boolean(this.formValues[fieldId])
             : Boolean(f.checked);
-          el.addEventListener('change', () => { this.formValues[fieldId] = el.checked; this._scheduleSaveResponses(); });
+          el.addEventListener('change', () => {
+            if (t === 'radio' && f.name) {
+              const groupName = `${pageIndex}:${f.name}`;
+              const safeName = (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
+                ? CSS.escape(groupName)
+                : groupName.replace(/["\\]/g, '\\$&');
+              for (const other of formLayer.querySelectorAll(`input[type="radio"][name="${safeName}"]`)) {
+                const otherWrap = other.closest('[data-field-id]');
+                if (otherWrap && otherWrap.dataset.fieldId !== fieldId) {
+                  this.formValues[otherWrap.dataset.fieldId] = false;
+                }
+              }
+            }
+            this.formValues[fieldId] = el.checked;
+            this._scheduleSaveResponses();
+          });
         } else {
           el.value = String(val ?? '');
           el.addEventListener('input', () => { this.formValues[fieldId] = el.value; this._scheduleSaveResponses(); });
@@ -2752,6 +3319,87 @@ export class ExactEpubReader {
       frag.appendChild(wrap);
     }
     formLayer.appendChild(frag);
+  }
+
+  _resolveRelativeSpineHref(baseSpine, targetFile) {
+    if (!targetFile) return baseSpine || '';
+    const cleanTarget = targetFile.split('?')[0].replace(/^\/+/, '');
+    if (!baseSpine) return cleanTarget;
+    const parts = baseSpine.split('/');
+    parts.pop();
+    for (const seg of cleanTarget.split('/')) {
+      if (!seg || seg === '.') continue;
+      if (seg === '..') parts.pop();
+      else parts.push(seg);
+    }
+    return parts.join('/');
+  }
+
+  _pulseAnchorOnPage(secId) {
+    if (!secId || !this.pageBox || !this.paginated) return;
+    const pm = this.pageMap?.pages?.[this.currentPage];
+    const normY = pm?.anchorY?.[secId];
+    const prev = this.pageBox.querySelector('.exact-anchor-pulse');
+    if (prev) prev.remove();
+    if (typeof normY !== 'number' || !Number.isFinite(normY)) return;
+    const pulse = document.createElement('div');
+    pulse.className = 'exact-anchor-pulse';
+    pulse.style.top = `${clamp(normY * 100 - 0.5, 0, 96)}%`;
+    this.pageBox.appendChild(pulse);
+    setTimeout(() => pulse.remove(), 1500);
+    // Scroll viewport cleanly to that anchor if zoomed in
+    requestAnimationFrame(() => {
+      try { pulse.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' }); } catch { /* ignore */ }
+    });
+  }
+
+  _navigateInBookLink(rawHref) {
+    const href = String(rawHref || '').trim();
+    if (!href) return;
+    const [rawFilePart, rawFrag = ''] = href.split('#');
+    const filePart = decodeURIComponent((rawFilePart || '').trim());
+    const secId = decodeURIComponent((rawFrag || '').trim());
+    const pages = this.pageMap?.pages || [];
+    const curSpine = pages[this.currentPage]?.spineHref || '';
+    const resolvedPath = filePart ? this._resolveRelativeSpineHref(curSpine, filePart) : curSpine;
+    const resolvedLower = resolvedPath.toLowerCase();
+    const baseNameLower = (filePart || resolvedPath).split('/').pop()?.toLowerCase() || '';
+
+    const matchesFile = (p) => {
+      const ps = String(p.spineHref || '');
+      const psLower = ps.toLowerCase();
+      if (!filePart) return !curSpine || psLower === curSpine.toLowerCase();
+      return psLower === resolvedLower
+        || psLower === filePart.toLowerCase()
+        || (baseNameLower && psLower.endsWith('/' + baseNameLower))
+        || (baseNameLower && psLower === baseNameLower);
+    };
+    const matchesId = (p) => Boolean(secId && (p.sectionId === secId || (Array.isArray(p.elementIds) && p.elementIds.includes(secId))));
+
+    let hit = null;
+    if (secId) hit = pages.find((p) => matchesFile(p) && matchesId(p)) || pages.find(matchesId);
+    if (!hit && filePart) hit = pages.find(matchesFile);
+    if (hit && Number.isInteger(hit.pageIndex)) {
+      const targetPage = hit.pageIndex;
+      try {
+        const u = new URL(window.location.href);
+        u.searchParams.set('backend', 'exact');
+        if (this.bookId) u.searchParams.set('book', this.bookId);
+        u.searchParams.set('page', String(targetPage + 1));
+        if (secId) u.searchParams.set('section', secId);
+        else u.searchParams.delete('section');
+        window.history.pushState({ bookId: this.bookId, pageIndex: targetPage, sectionId: secId }, '', u.href);
+      } catch { /* ignore */ }
+      if (targetPage === this.currentPage) {
+        if (secId) this._pulseAnchorOnPage(secId);
+      } else {
+        this._pendingAnchorHighlight = secId || '';
+        this.goToPage(targetPage);
+      }
+      this._showToast(`Page ${targetPage + 1}${secId ? ` • #${secId}` : ''}`);
+    } else {
+      this._showToast(`Link target is outside the rendered preview (${href})`);
+    }
   }
 
   _refreshVisibleForms() {
@@ -2794,7 +3442,15 @@ export class ExactEpubReader {
       const w = td.words[i];
       full += w.t;
       spans.push({ wi: i, start, end: full.length });
-      if (i < td.words.length - 1 && w.sp === 1) full += ' ';
+      if (i < td.words.length - 1) {
+        if (w.sp === 1) {
+          full += ' ';
+        } else {
+          const curLn = td.lines?.length ? td.lines.findIndex((ln) => i >= ln.words[0] && i < ln.words[1]) : -1;
+          const nxtLn = td.lines?.length ? td.lines.findIndex((ln) => i + 1 >= ln.words[0] && i + 1 < ln.words[1]) : -1;
+          if (curLn >= 0 && nxtLn >= 0 && curLn !== nxtLn) full += ' ';
+        }
+      }
     }
 
     const utt = new SpeechSynthesisUtterance(full);
@@ -2832,10 +3488,11 @@ export class ExactEpubReader {
       this._ttsTimer = null;
       if (!this.ttsPlaying) return;
       if (this.currentPage + 1 < (this.manifest?.pageCount || 1)) {
-        this.goToPage(this.currentPage + 1);
-        setTimeout(() => {
-          if (this.ttsPlaying) this.startReadAloud();
-        }, 400);
+        const nextIdx = this.currentPage + 1;
+        this.goToPage(nextIdx);
+        this._fetchTextData(nextIdx).then(() => {
+          if (this.ttsPlaying && this.currentPage === nextIdx) this.startReadAloud();
+        }).catch(() => this.stopReadAloud());
       } else {
         this.stopReadAloud();
       }
@@ -3174,7 +3831,7 @@ export class ExactEpubReader {
         await fetch('/api/playlists', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name, items: this.bookId ? [{ bookId: this.bookId }] : [] }),
+          body: JSON.stringify({ title: name, name, items: this.bookId ? [{ bookId: this.bookId }] : [] }),
         });
         this._renderPlaylistsDrawer();
       } catch {
@@ -3249,35 +3906,79 @@ export class ExactEpubReader {
     }
   }
 
-  // --- Thumbnails ---
+  // --- Thumbnails (with live miniature SVG overlay of highlights, shapes & ink + smooth auto-scroll!) ---
+  _refreshThumbOverlay(pageIndex) {
+    if (!this.thumbsEl) return;
+    const svg = this.thumbsEl.querySelector(`.exact-thumb[data-page="${pageIndex}"] .exact-thumb-overlay`);
+    if (!svg) return;
+    const { width: W, height: H } = this._getPageSize(pageIndex);
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+    svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    // Miniature highlights
+    for (const hl of this.highlightsByPage.get(pageIndex) || []) {
+      const bg = HIGHLIGHT_COLORS[hl.color] || HIGHLIGHT_COLORS.yellow;
+      for (const r of hl.rectsNorm || []) {
+        const [x, y, w, h] = rectNormToPage(r, W, H);
+        const el = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+        el.setAttribute('x', String(x));
+        el.setAttribute('y', String(y));
+        el.setAttribute('width', String(w));
+        el.setAttribute('height', String(h));
+        el.setAttribute('fill', bg);
+        svg.appendChild(el);
+      }
+    }
+    // Miniature shapes & freehand ink (reusing cached paths!)
+    const tmp = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    this._renderInkOnSvg(tmp, pageIndex, false);
+    while (tmp.firstChild) svg.appendChild(tmp.firstChild);
+  }
+
   _populateThumbs() {
     if (!this.manifest) return;
     this.thumbsEl.innerHTML = '';
     for (const p of this.manifest.pages) {
       const btn = document.createElement('button');
       btn.type = 'button';
+      btn.dataset.page = String(p.index);
       btn.className = `exact-thumb${p.index === this.currentPage ? ' active' : ''}`;
+      if (p.index === this.currentPage) btn.setAttribute('aria-current', 'page');
+      const stage = document.createElement('div');
+      stage.className = 'exact-thumb-stage';
       const img = document.createElement('img');
       img.loading = 'lazy';
       img.decoding = 'async';
       img.alt = `Page ${p.index + 1}`;
       img.src = p.thumbUrl;
+      const ov = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      ov.setAttribute('class', 'exact-thumb-overlay');
+      stage.append(img, ov);
       const lbl = document.createElement('span');
+      lbl.className = 'exact-thumb-label';
       lbl.textContent = p.printLabel || String(p.index + 1);
-      btn.append(img, lbl);
-      btn.addEventListener('click', () => this.goToPage(p.index));
+      btn.append(stage, lbl);
+      btn.addEventListener('click', () => {
+        this.goToPage(p.index);
+        btn.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      });
       this.thumbsEl.appendChild(btn);
+      this._refreshThumbOverlay(p.index);
     }
+    const activeBtn = this.thumbsEl.querySelector(`.exact-thumb[data-page="${this.currentPage}"]`);
+    activeBtn?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }
 
   // --- Vector PDF.js Rendering (Industry Standard — infinite sharpness, multi-chapter, overlays intact!) ---
   async _renderPdfPage(pageMeta, turn) {
+    // Never hijack Scroll mode back into Paginated mode!
+    if (!this.paginated || this._destroyed || !pageMeta) return;
     this.scrollStrip.style.display = 'none';
     this.sizer.style.display = 'block';
     this.pageImg.style.display = 'none';
     this.pdfCanvas.style.display = 'block';
 
-    const pdfUrl = pageMeta.chapterPdfUrl || this.manifest.pdfUrl;
+    const pdfUrl = pageMeta.pagePdfUrl || pageMeta.chapterPdfUrl || this.manifest.pdfUrl;
     const pdfCacheKey = (pdfUrl || '').split('?')[0];
     let pdfDoc = this._pdfDocs.get(pdfCacheKey);
     if (!pdfDoc) {
@@ -3294,36 +3995,117 @@ export class ExactEpubReader {
       this._pdfDocs.set(pdfCacheKey, pdfDoc);
     }
     if (turn !== this.renderTurn || this._destroyed) return;
-    const targetNum = pageMeta.chapterPdfPage || (pageMeta.index + 1);
+    const targetNum = pageMeta.pagePdfUrl ? 1 : (pageMeta.chapterPdfPage || (pageMeta.index + 1));
     const pdfNum = Math.min(pdfDoc.numPages, Math.max(1, targetNum));
     const page = await pdfDoc.getPage(pdfNum);
     if (turn !== this.renderTurn || this._destroyed) return;
     const baseVp = page.getViewport({ scale: 1.0 });
     const scale = this._computeScale(pageMeta.widthPx);
-    const cssW = Math.round(pageMeta.widthPx * scale);
-    const rawScale = cssW / baseVp.width;
-    const cssH = Math.round(baseVp.height * rawScale);
-    const safeDpr = Math.min(this.hidpiScale || 1, Math.sqrt(16777216 / Math.max(1, cssW * cssH)), 4.0);
-    const vp = page.getViewport({ scale: rawScale * safeDpr });
-    this.pageBox.style.width = `${cssW}px`;
-    this.pageBox.style.height = `${cssH}px`;
+    const targetCssW = pageMeta.widthPx * scale;
+    const targetCssH = baseVp.height * (targetCssW / baseVp.width);
+    const dpr = Math.max(1, Math.min(this.hidpiScale || 1, 4.0));
+    const fullPhysW = Math.max(1, Math.round(targetCssW * dpr));
+    const fullPhysH = Math.max(1, Math.round(targetCssH * dpr));
+    const exactCssW = fullPhysW / dpr;
+    const exactCssH = fullPhysH / dpr;
+    this.pageBox.style.width = `${exactCssW}px`;
+    this.pageBox.style.height = `${exactCssH}px`;
     this.pageBox.style.transform = 'none';
-    this.sizer.style.width = `${cssW}px`;
-    this.sizer.style.height = `${cssH}px`;
-    this.pdfCanvas.width = Math.round(vp.width);
-    this.pdfCanvas.height = Math.round(vp.height);
-    this.pdfCanvas.style.width = '100%';
-    this.pdfCanvas.style.height = '100%';
+    this.sizer.style.width = `${exactCssW}px`;
+    this.sizer.style.height = `${exactCssH}px`;
+    this._syncFormLayerScale(this.formLayer, pageMeta.widthPx, pageMeta.heightPx || this.height, exactCssW, exactCssH);
     this.watermarkEl.textContent = this.manifest.watermark || '';
-    const ctx2d = this.pdfCanvas.getContext('2d');
-    ctx2d.clearRect(0, 0, this.pdfCanvas.width, this.pdfCanvas.height);
-    await page.render({ canvasContext: ctx2d, viewport: vp }).promise;
+
+    // Infinite-sharp Vector PDF:
+    // - Up to 16.7M physical pixels: render the whole page 1:1 on LCD pixels.
+    // - Above 16.7M pixels (deep zoom 300%-1000%!): render ONLY the visible viewport slice + 128px overscan
+    //   at FULL native DPR so zoom NEVER down-clamps or blurs!
+    const MAX_CANVAS_AREA = 16_777_216;
+    const fullVp = page.getViewport({ scale: fullPhysW / baseVp.width });
+    let renderX = 0;
+    let renderY = 0;
+    let canvasW = fullPhysW;
+    let canvasH = fullPhysH;
+    let transform = null;
+
+    if (fullPhysW * fullPhysH > MAX_CANVAS_AREA) {
+      this._pdfTiledMode = true;
+      const vpW = Math.max(200, this.viewport.clientWidth || exactCssW);
+      const vpH = Math.max(200, this.viewport.clientHeight || exactCssH);
+      const sizerRect = this.sizer.getBoundingClientRect();
+      const vpRect = this.viewport.getBoundingClientRect();
+      const visLeftCss = Math.max(0, vpRect.left - sizerRect.left);
+      const visTopCss = Math.max(0, vpRect.top - sizerRect.top);
+      const padCss = 128;
+      const x0Css = Math.max(0, visLeftCss - padCss);
+      const y0Css = Math.max(0, visTopCss - padCss);
+      const x1Css = Math.min(exactCssW, visLeftCss + vpW + padCss);
+      const y1Css = Math.min(exactCssH, visTopCss + vpH + padCss);
+      renderX = Math.floor(x0Css * dpr);
+      renderY = Math.floor(y0Css * dpr);
+      canvasW = Math.max(1, Math.min(fullPhysW - renderX, Math.ceil((x1Css - x0Css) * dpr)));
+      canvasH = Math.max(1, Math.min(fullPhysH - renderY, Math.ceil((y1Css - y0Css) * dpr)));
+      if (canvasW * canvasH > MAX_CANVAS_AREA) {
+        const shrink = Math.sqrt(MAX_CANVAS_AREA / (canvasW * canvasH));
+        canvasW = Math.max(1, Math.floor(canvasW * shrink));
+        canvasH = Math.max(1, Math.floor(canvasH * shrink));
+      }
+      transform = [1, 0, 0, 1, -renderX, -renderY];
+    } else {
+      this._pdfTiledMode = false;
+    }
+
+    // Double-buffered offscreen render so zoom-in/out NEVER flashes blank white!
+    const offscreen = document.createElement('canvas');
+    offscreen.width = canvasW;
+    offscreen.height = canvasH;
+    const offCtx = offscreen.getContext('2d', { alpha: false });
+    offCtx.imageSmoothingEnabled = true;
+    offCtx.imageSmoothingQuality = 'high';
+    offCtx.fillStyle = '#ffffff';
+    offCtx.fillRect(0, 0, canvasW, canvasH);
+    if (this._activePdfRenderTask) {
+      try { this._activePdfRenderTask.cancel(); } catch { /* ignore */ }
+      this._activePdfRenderTask = null;
+    }
+    const renderParams = transform
+      ? { canvasContext: offCtx, viewport: fullVp, transform }
+      : { canvasContext: offCtx, viewport: fullVp };
+    const task = page.render(renderParams);
+    this._activePdfRenderTask = task;
+    try {
+      await task.promise;
+    } catch (err) {
+      if (err?.name !== 'RenderingCancelledException') throw err;
+      return;
+    } finally {
+      if (this._activePdfRenderTask === task) this._activePdfRenderTask = null;
+    }
+    if (turn !== this.renderTurn || this._destroyed) return;
+    // Atomic single-frame swap onto the visible canvas (zero flash!)
+    this.pdfCanvas.width = canvasW;
+    this.pdfCanvas.height = canvasH;
+    const ctx2d = this.pdfCanvas.getContext('2d', { alpha: false });
+    ctx2d.drawImage(offscreen, 0, 0);
+    if (this._pdfTiledMode) {
+      this.pdfCanvas.style.left = `${renderX / dpr}px`;
+      this.pdfCanvas.style.top = `${renderY / dpr}px`;
+      this.pdfCanvas.style.width = `${canvasW / dpr}px`;
+      this.pdfCanvas.style.height = `${canvasH / dpr}px`;
+    } else {
+      this.pdfCanvas.style.left = '0px';
+      this.pdfCanvas.style.top = '0px';
+      this.pdfCanvas.style.width = '100%';
+      this.pdfCanvas.style.height = '100%';
+    }
     this._renderInkOnPage(pageMeta.index);
   }
 
   // --- Scroll Mode (IntersectionObserver, max 7 active loaded slots) ---
   async _enterScrollMode() {
     if (!this.manifest) return;
+    const targetPage = clamp(this.currentPage, 0, Math.max(0, this.manifest.pageCount - 1));
+    this._suppressScrollSync = true;
     this.sizer.style.display = 'none';
     this.pdfCanvas.style.display = 'none';
     this.scrollStrip.style.display = 'flex';
@@ -3344,6 +4126,25 @@ export class ExactEpubReader {
       this._scrollSlots.set(pm.index, { el, loaded: false, els: null });
     }
 
+    // Jump straight to targetPage BEFORE observing / syncing scroll so page NEVER resets to 1!
+    const curSlot = this._scrollSlots.get(targetPage);
+    if (curSlot) {
+      this.viewport.scrollTop = Math.max(0, curSlot.el.offsetTop - 8);
+    }
+    await this._mountScrollSlot(targetPage);
+    this.documentHeight = this.scrollStrip.scrollHeight || 0;
+    if (curSlot) {
+      this.viewport.scrollTop = Math.max(0, curSlot.el.offsetTop - 8);
+    }
+    this.currentPage = targetPage;
+    this.pageJumpInput.value = String(targetPage + 1);
+    this._updateBookmarkButton();
+    for (const [idx, el] of Array.from(this.thumbsEl.children).entries()) {
+      el.classList.toggle('active', idx === targetPage);
+      if (idx === targetPage) el.setAttribute('aria-current', 'page');
+      else el.removeAttribute('aria-current');
+    }
+
     this._scrollObserver = new IntersectionObserver(
       (entries) => {
         for (const ent of entries) {
@@ -3356,11 +4157,9 @@ export class ExactEpubReader {
     for (const slot of this._scrollSlots.values()) {
       this._scrollObserver.observe(slot.el);
     }
-
-    await this._mountScrollSlot(this.currentPage);
-    this.documentHeight = this.scrollStrip.scrollHeight || 0;
-    const curSlot = this._scrollSlots.get(this.currentPage);
-    if (curSlot) curSlot.el.scrollIntoView({ behavior: 'auto', block: 'start' });
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => { this._suppressScrollSync = false; });
+    });
     this._updateToolClasses();
   }
 
@@ -3388,9 +4187,12 @@ export class ExactEpubReader {
     slot.els = els;
     const { width: W, height: H } = this._getPageSize(pageIndex);
     const s = this._computeScale(W);
-    els.pageBox.style.width = `${Math.round(W * s)}px`;
-    els.pageBox.style.height = `${Math.round(H * s)}px`;
+    const sW = Math.round(W * s);
+    const sH = Math.round(H * s);
+    els.pageBox.style.width = `${sW}px`;
+    els.pageBox.style.height = `${sH}px`;
     els.pageBox.style.transform = 'none';
+    this._syncFormLayerScale(els.formLayer, W, H, sW, sH);
     els.pageImg.src = this._getTileUrl(pm, s);
     els.pageImg.alt = `${this.manifest.title} page ${pageIndex + 1}`;
     els.watermarkEl.textContent = this.manifest.watermark || '';
@@ -3457,10 +4259,10 @@ export class ExactEpubReader {
     const turn = ++this.renderTurn;
     const pageMeta = this.manifest.pages[this.currentPage] || this.manifest.pages[0];
 
-    if (this.viewMode === 'pdf' && this.enablePdfPreview) {
-      await this._renderPdfPage(pageMeta, turn);
-      return;
-    }
+    const hasPdf = Boolean(
+      this.enablePdfPreview && (pageMeta.pagePdfUrl || pageMeta.chapterPdfUrl || this.manifest.pdfUrl),
+    );
+    const usePdf = this.paginated && this.viewMode === 'pdf' && hasPdf;
 
     if (!this.paginated) {
       await this._mountScrollSlot(this.currentPage);
@@ -3471,23 +4273,30 @@ export class ExactEpubReader {
       return;
     }
 
-    this.pdfCanvas.style.display = 'none';
-    this.pageImg.style.display = 'block';
-    this.scrollStrip.style.display = 'none';
-    this.sizer.style.display = 'block';
-
-    this._applyScale();
-    const tileUrl = this._getTileUrl(pageMeta, this.currentScale);
-    if (tileUrl) this.pageImg.src = tileUrl;
     this.pageImg.alt = `${this.manifest.title} page ${pageMeta.index + 1}`;
     this.watermarkEl.textContent = this.manifest.watermark || '';
     this.pageJumpInput.value = String(this.currentPage + 1);
     this._updateToolClasses();
 
-    const [textData, formsData] = await Promise.all([
+    const overlaysPromise = Promise.all([
       this._fetchTextData(pageMeta.index),
       pageMeta.formsUrl ? this._fetchFormData(pageMeta.index) : Promise.resolve(null),
     ]);
+    let visualPromise = Promise.resolve();
+    if (usePdf) {
+      visualPromise = this._renderPdfPage(pageMeta, turn);
+    } else {
+      this.pdfCanvas.style.display = 'none';
+      this.pageImg.style.display = 'block';
+      this.scrollStrip.style.display = 'none';
+      this.sizer.style.display = 'block';
+
+      this._applyScale();
+      const tileUrl = this._getTileUrl(pageMeta, this.currentScale);
+      if (tileUrl) this.pageImg.src = tileUrl;
+    }
+
+    const [[textData, formsData]] = await Promise.all([overlaysPromise, visualPromise]);
     if (turn !== this.renderTurn || this._destroyed) return;
 
     this._renderSrLayer(this.srLayer, textData);
@@ -3501,10 +4310,22 @@ export class ExactEpubReader {
     }
 
     for (const [idx, el] of Array.from(this.thumbsEl.children).entries()) {
-      el.classList.toggle('active', idx === this.currentPage);
+      const active = idx === this.currentPage;
+      el.classList.toggle('active', active);
+      if (active) {
+        el.setAttribute('aria-current', 'page');
+        el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      } else {
+        el.removeAttribute('aria-current');
+      }
     }
     this._updateBookmarkButton();
     this.announcer.textContent = `Page ${this.currentPage + 1} of ${this.manifest.pageCount}`;
+    if (this._pendingAnchorHighlight) {
+      const sec = this._pendingAnchorHighlight;
+      this._pendingAnchorHighlight = '';
+      this._pulseAnchorOnPage(sec);
+    }
   }
 
   // --- Public Reader SDK API ---
@@ -3568,10 +4389,57 @@ export class ExactEpubReader {
     this.width = width;
     this.height = height;
     this.hidpiScale = hidpiScale;
-    this.userZoom = zoom === null || zoom === 'fit' || zoom === undefined ? null : clamp(Number(zoom), 0.25, 4);
+    const prevScale = Math.max(0.05, this.currentScale || 1);
+    const vpRect = this.viewport.getBoundingClientRect();
+    const anchorCenterX = vpRect.left + vpRect.width * 0.5;
+    const anchorCenterY = vpRect.top + vpRect.height * 0.5;
+
+    let anchorEl = null;
+    let relX = 0.5;
+    let relY = 0;
+    if (this.paginated) {
+      const sr = this.sizer.getBoundingClientRect();
+      if (sr.width > 0 && sr.height > 0) {
+        anchorEl = this.sizer;
+        relX = (anchorCenterX - sr.left) / sr.width;
+        relY = (anchorCenterY - sr.top) / sr.height;
+      }
+    } else {
+      const curSlot = this._scrollSlots.get(this.currentPage);
+      anchorEl = curSlot?.el || null;
+      if (anchorEl) {
+        const r = anchorEl.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) {
+          relX = (anchorCenterX - r.left) / r.width;
+          relY = (anchorCenterY - r.top) / r.height;
+        }
+      }
+    }
+
+    this._suppressScrollSync = !this.paginated;
+    this.userZoom = zoom === null || zoom === 'fit' || zoom === undefined ? null : clamp(Number(zoom), 0.25, 10);
     this._applyScale();
-    if (this.viewMode === 'tiles') this._updateTileResolution();
-    if (this.viewMode === 'pdf' && this.enablePdfPreview) this.render();
+
+    // Keep the reader anchored on the exact same page/spot smoothly after zoom changes
+    if (anchorEl && Math.abs((this.currentScale || 1) - prevScale) >= 0.002) {
+      const nextR = anchorEl.getBoundingClientRect();
+      this.viewport.scrollLeft += (nextR.left + relX * nextR.width) - anchorCenterX;
+      this.viewport.scrollTop += (nextR.top + relY * nextR.height) - anchorCenterY;
+    }
+    if (!this.paginated) {
+      requestAnimationFrame(() => { this._suppressScrollSync = false; });
+    }
+
+    if (!this.paginated || this.viewMode === 'tiles') {
+      this._updateTileResolution();
+    } else if (this.viewMode === 'pdf' && this.enablePdfPreview && this.manifest?.pages?.[this.currentPage]) {
+      clearTimeout(this._pinchRenderTimer);
+      this._pinchRenderTimer = setTimeout(() => {
+        if (!this._destroyed && this.paginated && this.manifest?.pages?.[this.currentPage]) {
+          this._renderPdfPage(this.manifest.pages[this.currentPage], this.renderTurn).catch(() => {});
+        }
+      }, 45);
+    }
     this._emitChange();
   }
 
@@ -3719,7 +4587,13 @@ export class ExactEpubReader {
     this.stopReadAloud();
     clearTimeout(this._formSaveTimer);
     clearTimeout(this._progressSaveTimer);
+    clearTimeout(this._pdfTileScrollTimer);
+    clearTimeout(this._pinchRenderTimer);
+    clearTimeout(this._searchDebounceTimer);
     clearTimeout(this._toastTimer);
+    if (this._inkRaf) cancelAnimationFrame(this._inkRaf);
+    if (this._shapeRaf) cancelAnimationFrame(this._shapeRaf);
+    if (this._selRaf) cancelAnimationFrame(this._selRaf);
     if (this._scrollRaf) cancelAnimationFrame(this._scrollRaf);
     this._scrollObserver?.disconnect();
     this._resizeObserver?.disconnect();

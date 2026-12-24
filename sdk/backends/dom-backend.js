@@ -1436,7 +1436,7 @@ ${bodyInner}
 
     const prefs = this.displayPrefs || {};
     const theme = prefs.theme || 'light';
-    const fontPct = Math.max(70, Math.min(220, Number(prefs.fontSizePct) || 100));
+    const fontPct = Math.max(70, Math.min(300, Number(prefs.fontSizePct) || 100));
     const fontMap = {
       author: '',
       serif: 'Georgia, "Times New Roman", serif',
@@ -1468,6 +1468,21 @@ ${bodyInner}
       ${marginPx !== null ? `body { padding-left: ${marginPx}px !important; padding-right: ${marginPx}px !important; }` : ''}
       ${themeCss ? `html, body { ${themeCss} }` : ''}
       ${linkCss}
+      body, p, li, div, h1, h2, h3, h4, h5, h6, td, th, blockquote {
+        overflow-wrap: break-word !important;
+        word-wrap: break-word !important;
+        max-width: 100% !important;
+        box-sizing: border-box !important;
+      }
+      pre, code {
+        white-space: pre-wrap !important;
+        overflow-wrap: anywhere !important;
+        max-width: 100% !important;
+      }
+      table {
+        table-layout: fixed !important;
+        width: 100% !important;
+      }
     `;
 
     // Read body author horizontal padding so symmetrical book margins apply per-page column.
@@ -1538,7 +1553,8 @@ ${bodyInner}
         html {
           margin: 0 !important;
           padding: 0 !important;
-          width: ${pageW}px !important;
+          width: 100% !important;
+          max-width: ${pageW}px !important;
           height: auto !important;
           overflow-x: hidden !important;
           overflow-y: auto !important;
@@ -1546,14 +1562,17 @@ ${bodyInner}
         }
         body {
           margin: 0 !important;
+          width: 100% !important;
           height: auto !important;
           column-width: auto !important;
           column-gap: normal !important;
+          overflow-x: hidden !important;
           box-sizing: border-box !important;
         }
         ${userTypographyCss}
         img, svg, figure, table, pre {
           max-width: 100% !important;
+          height: auto !important;
         }
       `;
     }
@@ -2256,7 +2275,7 @@ ${bodyInner}
       }
     }
     if (typeof anchor.pageIndex === 'number') {
-      return this.goToPage(Math.min(this.pageCount - 1, Math.max(0, anchor.pageIndex)));
+      return this.goToPage(Math.min(this._pageCount - 1, Math.max(0, anchor.pageIndex)));
     }
     return this.currentPage;
   }

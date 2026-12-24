@@ -310,7 +310,7 @@ try {
     const pageErrors = [];
     page.on('pageerror', (e) => pageErrors.push(e.message));
     await page.goto(`${BASE}/host.html?backend=exact&book=repo-samples`, { waitUntil: 'domcontentloaded', timeout: 30000 });
-    await page.waitForSelector('.exact-page-img', { timeout: 15000 });
+    await page.waitForSelector('.exact-pdf-canvas', { state: 'visible', timeout: 15000 });
     await page.waitForTimeout(500);
 
     await test(`LAY-01 [${engineName}] 200% zoom sizer & scrollability`, async () => {
@@ -329,26 +329,28 @@ try {
         const sz = document.querySelector('.exact-sizer');
         const pb = document.querySelector('.exact-page-box');
         const img = document.querySelector('.exact-page-img');
+        const pdf = document.querySelector('.exact-pdf-canvas');
+        const pdfVisible = Boolean(pdf && getComputedStyle(pdf).display !== 'none');
         return {
           sizerW: sz.getBoundingClientRect().width,
           pageBoxW: pb.getBoundingClientRect().width,
           pageBoxT: getComputedStyle(pb).transform,
-          imgNatW: img.naturalWidth,
-          imgSrc: img.currentSrc || img.src,
+          pdfVisible,
+          backingW: pdfVisible ? pdf.width : img.naturalWidth,
           vpScrollW: vp.scrollWidth,
           vpClientW: vp.clientWidth,
         };
       });
       assert.ok(dims.sizerW >= 1000, `expected sizerW >= 1000 at 200%, got ${dims.sizerW}`);
       assert.ok(dims.pageBoxW >= 1000, `expected direct crisp pageBoxW >= 1000 at 200%, got ${dims.pageBoxW}`);
-      assert.ok(dims.imgNatW >= 1000, `expected high-res tile >= 1000px wide at 200%, got ${dims.imgNatW}`);
-      return `sizerW=${Math.round(dims.sizerW)} pageBoxW=${Math.round(dims.pageBoxW)} imgNatW=${dims.imgNatW} vpScrollW=${dims.vpScrollW}`;
+      assert.ok(dims.backingW >= 1000, `expected high-res backingW >= 1000px wide at 200%, got ${dims.backingW}`);
+      return `sizerW=${Math.round(dims.sizerW)} pageBoxW=${Math.round(dims.pageBoxW)} mode=${dims.pdfVisible ? 'pdf' : 'tiles'} backingW=${dims.backingW} vpScrollW=${dims.vpScrollW}`;
     });
 
     await test(`LAY-02 [${engineName}] 390px phone fit-to-screen`, async () => {
       await page.setViewportSize({ width: 390, height: 844 });
       await page.goto(`${BASE}/host.html?backend=exact&book=repo-samples`, { waitUntil: 'domcontentloaded' });
-      await page.waitForSelector('.exact-page-img', { timeout: 15000 });
+      await page.waitForSelector('.exact-pdf-canvas', { state: 'visible', timeout: 15000 });
       await page.waitForTimeout(400);
       const dims = await page.evaluate(() => {
         const vp = document.querySelector('.exact-viewport');
@@ -358,7 +360,7 @@ try {
       assert.ok(dims.szW <= dims.vpW + 2, `390px clip: szW=${dims.szW} > vpW=${dims.vpW}`);
       await page.setViewportSize({ width: 1280, height: 800 });
       await page.goto(`${BASE}/host.html?backend=exact&book=repo-samples`, { waitUntil: 'domcontentloaded' });
-      await page.waitForSelector('.exact-page-img', { timeout: 15000 });
+      await page.waitForSelector('.exact-pdf-canvas', { state: 'visible', timeout: 15000 });
       await page.waitForTimeout(400);
       return `390px fit: sizerW=${Math.round(dims.szW)} <= vpW=${dims.vpW}`;
     });
@@ -452,13 +454,13 @@ try {
 
     await test(`FRM-02 [${engineName}] complex-workbook overlay & keystroke isolation`, async () => {
       await page.goto(`${BASE}/host.html?backend=exact&book=complex-workbook`, { waitUntil: 'domcontentloaded' });
-      await page.waitForSelector('.exact-page-img', { timeout: 15000 });
-      await page.waitForTimeout(400);
-      // Go to page 2 if form is on page 2
+      // Wait for complex-workbook (2 pages) manifest & Vector PDF canvas to actually finish loading
+      await page.waitForFunction(() => /Page\s+\d+\s*\/\s*2\b/.test(document.querySelector('#page-indicator')?.textContent || ''), null, { timeout: 15000 });
+      await page.waitForSelector('.exact-pdf-canvas', { state: 'visible', timeout: 15000 });
       let inputCount = await page.locator('.exact-form-layer input, .exact-form-layer textarea').count();
       if (inputCount === 0) {
         await page.click('#next-btn');
-        await page.waitForTimeout(400);
+        await page.waitForSelector('.exact-form-layer input, .exact-form-layer textarea', { timeout: 8000 }).catch(() => {});
         inputCount = await page.locator('.exact-form-layer input, .exact-form-layer textarea').count();
       }
       assert.ok(inputCount >= 1, `expected live form controls >= 1, got ${inputCount}`);

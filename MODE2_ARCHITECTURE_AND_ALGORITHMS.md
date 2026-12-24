@@ -353,4 +353,54 @@ Anchor transfer uses `page-map.json` (`sectionId` → `spineHref` → `quote` fu
 - **`/?backend=exact` (`Mode 2`)** requires a live backend (`mode2-poc/gateway/server.mjs`), rendered book artifacts (`mode2-poc/artifacts/` is gitignored), and `perfect-freehand` / `pdfjs-dist` (`mode2-poc/node_modules/` is gitignored). To host Mode 2 publicly, either deploy `server.mjs` + artifacts to a Node/Docker host (Render/Railway/Fly.io), split Vercel frontend + proxied backend, or vendor dependencies with a static read-only demo fallback.
 
 ### 6. Local Corpus Snapshot (Uncommitted Rendered Artifacts)
-Locally `mode2-poc/artifacts/` now indexes **22 books** (all with per-chapter Vector PDFs + `1×–4×` PNG tiles): the 15 baseline books plus 7 additional W3C/IDPF multi-layout multi-page books (`idpf-cole-voyage-fxl` 6p, `idpf-sous-le-vent-fxl` 6p, `idpf-childrens-lit` 7p, `idpf-kusamakura-jp-vert` 3p vertical Japanese CJK, `idpf-mymedia-av` 6p, `idpf-quiz-bindings` 4p, `idpf-vertical-manga` 6p), with `idpf-moby-dick` (9p), `idpf-linear-algebra-mathml` (8p), `idpf-page-blanche-fxl` (6p), and `idpf-haruko-fxl-manga` (6p) re-staged at higher page counts.
+Locally `mode2-poc/artifacts/` now indexes **23 books** (all re-rendered cleanly with `pages/NNNN.pdf` + `1×–4×` PNG tiles + tight links + `anchorY` + `Intl.Segmenter` + vertical sorting, `0` warnings, `0` failed): the 15 baseline books, 7 additional W3C/IDPF multi-layout multi-page books (`idpf-cole-voyage-fxl` 6p, `idpf-sous-le-vent-fxl` 6p, `idpf-childrens-lit` 7p, `idpf-kusamakura-jp-vert` 3p vertical Japanese CJK, `idpf-mymedia-av` 6p, `idpf-quiz-bindings` 4p, `idpf-vertical-manga` 6p), and the real-world EPUB 2 upload `geographyofbliss_onechapter` (9p, `15,941` chars).
+
+---
+
+## Part V — Current Scenario & Complete Browser Internals (Chapters 22–26)
+
+### Chapter 22 — Vector PDF Pipeline, Pixel Snapping & Infinite-Sharp Zoom
+- **Why PNG tiles alone blur:** PNG stores a fixed grid of pixels; once `zoom × devicePixelRatio` exceeds tile resolution, the compositor bilinearly stretches pixels into soft edges. **Per-page Vector PDFs (`pages/NNNN.pdf`)** store Bézier glyph outlines and embedded font subsets, so `PDF.js` re-rasterizes crisp glyphs at every zoom level.
+- **0.0 px overlay alignment:** Calling `Page.printToPDF` once per chapter used Blink's *print* pagination engine, drifting against CSS multi-column *screen* pagination. `render-book.mjs` now exports each column independently (`@page { size: Wpx Hpx; margin: 0; }`, `width: sx + W; margin-left: -sx`, `pageRanges: '1'`), giving **`0.0 px` drift** against `text.json` and cutting payloads **`4.3×–39.5×`** versus `1×–4×` PNG tiers.
+- **Opaque canvas & fractional DPR snapping:** `getContext('2d', { alpha: false })` skips unnecessary alpha compositing. `physW = Math.round(targetCssW * dpr)` and `exactCssW = physW / dpr` with `transform: none` yield `driftX = 0, driftY = 0` on Windows 125%/150% displays.
+- **Beating the `16,777,216 px` canvas ceiling:** Above `16.7 MP`, `exact-backend.js` switches to **viewport-clipped tiled rendering** (`[1, 0, 0, 1, -renderX, -renderY]` transform matrix, `128 px` overscan) so zoom stays razor-sharp all the way to **`1000%`** (`600% × DPR 2` renders a `2.46 MP` slice for a `50.9 MP` logical page).
+- **Offscreen double buffering & cursor-anchored pinch-to-zoom:** Next zoom frames paint to an offscreen `<canvas>` and swap atomically via `drawImage()` (zero white flash). Supports `wheel` (`ctrlKey`/`metaKey`) and Safari `gesturestart`/`gesturechange`, pinning the document point under `(clientX, clientY)`.
+- **Honest trade-off vs. live HTML:** 2D `<canvas>` uses grayscale anti-aliasing instead of OS RGB subpixel ClearType hinting (~5% softer at 100%). Amazon Kindle Cloud Reader solves infinite sharpness + DRM with randomized SVG `<path>` glyph outlines + invisible DOM overlay; because `PDF.js` removed `SVGGraphics` in v4, viewport-clipped Vector PDF + `text.json` delivers equivalent sharpness while keeping Devanagari, Arabic, CJK, and MathML shaping intact.
+
+### Chapter 23 — Complete 8-Layer Interaction Stack & O(1) Drawing
+| Layer | Element | Mechanism |
+|---|---|---|
+| `z: 1` | `.exact-pdf-canvas` (fallback `.exact-page-img`) | Visual page only (`pointer-events: none`); theme filters apply strictly here. |
+| `z: 2` | `.exact-hl-layer` | Highlights, search boxes, TTS box, `.exact-anchor-pulse` (`multiply` / `screen` blend; `normal` when `:empty`). |
+| `z: 3` | `.exact-sel-layer` | **Flat single-alpha selection:** parent `opacity: 0.30` (dark `0.38`) + solid opaque `#3b82f6` child rects (zero double-alpha seams on MathML/Devanagari). |
+| SR | `.exact-sr-layer.exact-sr-only` | Visually clipped semantic text & figure `alt` text for screen readers. |
+| `z: 4` | `.exact-interaction-layer` | Pointer drags for selection, shapes, eraser; elevates to `z: 7` during shape/eraser tools. |
+| `z: 6` | `.exact-form-layer` | Real HTML inputs/controls + tight `.exact-link-hit` links, **proportionally scaled** via `_syncFormLayerScale()` (`transform: scale(sx, sy)` from `0 0`). Solid `#f8fafc` `<details>` backing prevents ghost bleed. |
+| `z: 7` | `.exact-ink-wrap` / `.exact-ink-layer` | `<svg viewBox="0 0 W H" preserveAspectRatio="xMidYMid meet">` **above** forms; `pointer-events: none` outside Pen mode. |
+| `z: 8` | `.exact-watermark` | Forensic session watermark footer (`pointer-events: none`). |
+
+- **Zero-deformation O(1) drawing:** `preserveAspectRatio="xMidYMid meet"` locks shape aspect ratios across zoom (verified ellipse ratio **`2.024 → 2.024`**, `0.000` drift at `200%`). Completed strokes cache `_cachedD`/`_cachedW`/`_cachedH` for `O(1)` redraws; active drags throttle via `requestAnimationFrame` updating only the active SVG node.
+
+### Chapter 24 — Generalized Text, Hyperlinks, Deep Links, Search & Live Thumbnails
+- **CJK/Thai segmentation & vertical Japanese:** `Intl.Segmenter(lang, { granularity: 'word' })` + `wm: "vertical-rl" | "vertical-lr"` column sorting (right→left, top→bottom) + X-weighted `_hitTestCluster()`.
+- **Backwards & RTL selection:** Clears stray native `window.getSelection()` on drag start; `_nearestClusterInWord()` handles RTL right→left snapping and nearest-boundary LTR/vertical projection.
+- **Tight per-line hyperlinks & history:** `Range.getClientRects()` merged per line (supports `href` & SVG `xlink:href`), POSIX `_resolveRelativeSpineHref()`, `elementIds[]` + `anchorY`, `history.pushState()` + `popstate` Back/Forward history, `1.4 s` `.exact-anchor-pulse`, `> 5 px` drag-vs-click guard, and `links-passthrough` outside `select` mode.
+- **Deep-link `?page=` precedence & save guard:** Explicit URL `?page=N` / `?section=ID` skips `_loadProgress()` override; monotonic `_progressSeq` drops stale reads and superseded `500 ms` saves.
+- **Cross-line spacing & TTS:** Inserts space on `sp === 0` (non-CJK, non-hyphenated) in `_syncSelectionText()` and `startReadAloud()`; TTS awaits `_fetchTextData(nextIdx)`.
+- **Floating Search Bar & capture-phase `Ctrl+F`:** Top-right floating card with `Aa` case-sensitive toggle (`&caseSensitive=1`), live `1/5` counter, `↑`/`↓`/`×`, `180 ms` debounced search, and capture-phase `Ctrl+F`/`Cmd+F` handler.
+- **Live miniature SVG thumbnails:** Fixed `host.html` global `button { height: 28px; }` collision with `height: auto !important; flex-shrink: 0; overflow: hidden; padding: 3px !important;`; added `_refreshThumbOverlay(pageIndex)` synced on draw/highlight/undo/redo/clear + smooth `scrollIntoView` + `aria-current="page"`.
+
+### Chapter 25 — Universal EPUB Upload, EPUB 2 `.xml` Normalization & Browser Quirks
+- **Live Upload (`POST /api/books/upload`):** `25 MB` ZIP cap, PK magic-byte check, `epub-core` WASM staging, `<script>` stripping, DRM rejection, orphan cleanup on failure, instant dropdown refresh and render.
+- **EPUB 2 `.xml` spine fix:** Real-world `geographyofbliss_onechapter.epub` used `OEBPS/cover.xml`, which pushed Chrome into XML DOM mode (`root.style === undefined`). `server.mjs` now normalizes **all** spine extensions (`.xhtml`, `.xml`, `.htm`, `.svg` → `.html`) and strips `<?xml …?>`. Result: `9p`, `15,941` chars, `0` warnings.
+- **Cross-browser hardening:** `contentEditable="plaintext-only"` falls back to `"true"` + plain-text `paste` sanitizer (Firefox `< 136`); `CSS.escape()` fallback for older Safari/WebViews.
+- **Honest platform limits:** Native `<input type="date">`/`color`/`<audio>` UI varies by OS; `speechSynthesis` uses OS voices; MathML `<msqrt>` radical bars lack text nodes across all Mode 2 browsers (shared server `text.json`); Mode 2 font resizing requires server re-pagination (*Option A* warm cache or *Option B* pre-baked tiers).
+
+### Chapter 26 — Current Production Snapshot (`72 / 72` Cross-Browser Parity)
+- **Clean single-mode UI (`host.html`):** Removed `backend-select`, `WASM` badge, `Original Pages | Flowing Text` toggle, `#reflow-bar`, `A+`, `Editor`, and `#source-drawer` (`?backend=dom` / `?backend=blitz` remain accessible via URL query).
+- **Verified parity (`tests/final-mode2-suite.mjs`):**
+  - Chromium: **`24 / 24 PASSED`** (`mode=pdf backingW=1040`, `390px: sizerW=366`, copy `23 chars`)
+  - Firefox: **`24 / 24 PASSED`**
+  - WebKit (Safari engine): **`24 / 24 PASSED`**
+  - Total: **`72 / 72 PASSED`** with identical geometry across all three engines.
+- **All `23 / 23` local corpus books re-rendered cleanly (`0` warnings, `0` failed):** notably `idpf-mymedia-av` (`104,665` → `11,770` chars, `8.9×` dedupe), `idpf-mahabharata-devanagari` (`20p`, `19,753` chars), `idpf-kusamakura-jp-vert` (`3p`, `8,474` chars, `391` vertical columns), `idpf-wasteland-obf-font` (`6p`, `5,191` chars, `3` obfuscated fonts), and `geographyofbliss_onechapter` (`9p`, `15,941` chars).

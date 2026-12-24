@@ -471,85 +471,60 @@
         max-width: 100%;
       }
     }
+    #epub-dom-container.dom-reflow-container {
+      width: 100% !important;
+      max-width: 860px;
+      height: calc(100dvh - 128px) !important;
+      min-height: 420px;
+      margin: 0 auto;
+    }
+    section.stage.dom-stage {
+      padding: 12px 16px;
+      overflow-x: hidden;
+      overflow-y: auto;
+    }
+    section.stage.dom-stage .canvas-frame {
+      width: 100%;
+      align-items: center;
+    }
   </style>
 </head>
 <body>
   <header class="toolbar">
     <div class="toolbar-cluster">
       <span class="brand">
-        E-Publication Engine
-        <span class="brand-tag">WASM</span>
+        E-Reader
       </span>
-      <select id="chapter-select" aria-label="Select chapter">
+      <select id="chapter-select" aria-label="Select chapter" style="display:none;">
         <option value="./samples/chapter1.xhtml">Chapter 1</option>
         <option value="./samples/chapter2.xhtml">Chapter 2</option>
       </select>
-      <select id="backend-select" aria-label="Rendering backend">
-        <option value="blitz">Blitz (WASM Canvas)</option>
-        <option value="dom">Host DOM (Plan D)</option>
-        <option value="exact">Exact / Pre-Paginated (Mode 2)</option>
-      </select>
-      <button type="button" id="file-btn" class="outline">Open File</button>
+      <button type="button" id="file-btn" class="outline" title="Open EPUB file">Open EPUB</button>
       <input id="file-input" type="file" accept=".html,.xhtml,.htm,.xml,.epub" />
     </div>
 
     <div class="toolbar-cluster">
-      <div class="seg-group" aria-label="Reading mode">
-        <button type="button" id="view-original-btn" title="Mode 2: identical fixed pages across every browser">Original Pages</button>
-        <button type="button" id="view-flowing-btn" title="Plan D: live reflowable text with font size, margins, and accessibility">Flowing Text</button>
-      </div>
       <div class="seg-group" aria-label="Page navigation">
-        <button id="prev-btn" title="Previous page (Left Arrow)">&larr; Prev</button>
-        <span id="page-indicator" class="pill" style="min-width: 74px;">Page 1 / 1</span>
-        <button id="next-btn" title="Next page (Right Arrow)">Next &rarr;</button>
+        <button id="prev-btn" title="Previous page (Left Arrow)">&larr;</button>
+        <span id="page-indicator" class="pill" style="min-width: 72px;">Page 1 / 1</span>
+        <button id="next-btn" title="Next page (Right Arrow)">&rarr;</button>
         <button id="mode-btn" class="active" title="Toggle Paginated vs Scroll">Paginated</button>
       </div>
 
-      <div class="seg-group" aria-label="Optical zoom">
-        <button id="zoom-out-btn" title="Zoom Out">&minus;</button>
+      <div class="seg-group" aria-label="Zoom">
+        <button id="zoom-out-btn" title="Zoom out">&minus;</button>
         <span id="zoom-indicator" class="pill" style="min-width: 48px;">100%</span>
-        <button id="zoom-in-btn" title="Zoom In">+</button>
+        <button id="zoom-in-btn" title="Zoom in">+</button>
       </div>
     </div>
 
     <div class="toolbar-cluster desktop-only">
-      <div class="seg-group" aria-label="Panels">
-        <button id="toc-toggle-btn">Contents</button>
-        <button id="source-toggle-btn" class="active">HTML Editor</button>
-      </div>
+      <button id="toc-toggle-btn" class="outline">Contents</button>
     </div>
   </header>
 
-  <div id="reflow-bar" style="display:none;align-items:center;justify-content:center;flex-wrap:wrap;gap:6px;padding:5px 12px;background:#f8fafc;border-bottom:1px solid var(--border);font-size:12px;">
-    <span style="font-weight:600;color:#1e3a8a;margin-right:4px;">Flowing Text (Plan D)</span>
-    <button type="button" id="font-dec-btn" title="Smaller text (live reflow)">A&minus;</button>
-    <span id="font-pct-label" class="pill" style="min-width:44px;text-align:center;">100%</span>
-    <button type="button" id="font-inc-btn" title="Larger text (live reflow)">A+</button>
-    <select id="reflow-font-select" aria-label="Reflow font family">
-      <option value="author">Publisher Font</option>
-      <option value="serif">Serif</option>
-      <option value="sans">Sans-Serif</option>
-      <option value="mono">Monospace</option>
-      <option value="dyslexic">Dyslexic-Friendly</option>
-    </select>
-    <select id="reflow-margin-select" aria-label="Reflow margins">
-      <option value="">Default Margin</option>
-      <option value="16">Narrow (16px)</option>
-      <option value="32">Normal (32px)</option>
-      <option value="52">Wide (52px)</option>
-    </select>
-    <select id="reflow-theme-select" aria-label="Reflow theme">
-      <option value="light">Light</option>
-      <option value="sepia">Sepia</option>
-      <option value="dark">Dark</option>
-      <option value="high-contrast">High Contrast</option>
-    </select>
-    <button type="button" id="back-original-btn" class="outline" style="margin-left:6px;">&larr; Back to Original Pages</button>
-  </div>
-
   <nav class="mobile-tabs" aria-label="Mobile workspace tabs">
-    <button type="button" id="tab-code-btn" class="mobile-tab">HTML Code</button>
-    <button type="button" id="tab-output-btn" class="mobile-tab active">Output</button>
+    <button type="button" id="tab-output-btn" class="mobile-tab active">Reader</button>
     <button type="button" id="tab-toc-btn" class="mobile-tab">Contents</button>
   </nav>
 
@@ -558,14 +533,6 @@
       <div class="panel-label">Contents</div>
       <div id="toc-list" class="toc-items"></div>
     </aside>
-
-    <section id="source-drawer" class="editor-drawer">
-      <div class="editor-head">
-        <span class="editor-title">HTML / XHTML Editor</span>
-        <button id="apply-source-btn" class="primary">Render</button>
-      </div>
-      <textarea id="source-editor" spellcheck="false" aria-label="HTML or XHTML source code"></textarea>
-    </section>
 
     <section class="stage">
       <div class="canvas-frame">
@@ -589,7 +556,6 @@
     const canvas = document.getElementById('epub-canvas');
     const domContainer = document.getElementById('epub-dom-container');
     const chapterSelect = document.getElementById('chapter-select');
-    const backendSelect = document.getElementById('backend-select');
     const fileInput = document.getElementById('file-input');
     const prevBtn = document.getElementById('prev-btn');
     const nextBtn = document.getElementById('next-btn');
@@ -622,14 +588,15 @@
     const reflowMarginSelect = document.getElementById('reflow-margin-select');
     const reflowThemeSelect = document.getElementById('reflow-theme-select');
     const backOriginalBtn = document.getElementById('back-original-btn');
+    const reflowZoomBtn = document.getElementById('reflow-zoom-btn');
     const reflowPrefs = { theme: 'light', fontSizePct: 100, fontFamily: 'author', marginPx: null };
     let activeBookId = new URLSearchParams(window.location.search).get('book') || null;
 
     function setMobileTab(tab) {
       workspaceEl.setAttribute('data-mobile-tab', tab);
-      tabCodeBtn.classList.toggle('active', tab === 'code');
-      tabOutputBtn.classList.toggle('active', tab === 'output');
-      tabTocBtn.classList.toggle('active', tab === 'toc');
+      tabCodeBtn?.classList.toggle('active', tab === 'code');
+      tabOutputBtn?.classList.toggle('active', tab === 'output');
+      tabTocBtn?.classList.toggle('active', tab === 'toc');
     }
 
     let reader = null;
@@ -639,25 +606,38 @@
 
     const urlParams = new URLSearchParams(window.location.search);
     const backendParam = (urlParams.get('backend') || '').toLowerCase();
-    let backend = backendParam === 'dom' ? 'dom' : (backendParam === 'exact' ? 'exact' : 'blitz');
+    // Default cleanly to Original Pages (Mode 2); Flowing Text (Plan D) is one click away.
+    // Legacy ?backend=blitz still works only if explicitly requested via URL.
+    let backend = backendParam === 'dom' ? 'dom' : (backendParam === 'blitz' ? 'blitz' : 'exact');
     const stageEl = document.querySelector('section.stage');
 
+    function getDomLayoutSize() {
+      const availW = Math.max(280, Math.min(860, (stageEl.clientWidth || window.innerWidth || 860) - 32));
+      const availH = Math.max(360, (window.innerHeight || 760) - 132);
+      return { width: Math.round(availW), height: Math.round(availH) };
+    }
+
     function applyBackendLayout(activeBackend) {
-      backendSelect.value = activeBackend;
       if (activeBackend === 'dom' || activeBackend === 'exact') {
         canvas.style.display = 'none';
         domContainer.style.display = 'block';
         domContainer.classList.toggle('exact-container', activeBackend === 'exact');
+        domContainer.classList.toggle('dom-reflow-container', activeBackend === 'dom');
         stageEl.classList.toggle('exact-stage', activeBackend === 'exact');
+        stageEl.classList.toggle('dom-stage', activeBackend === 'dom');
         if (activeBackend === 'exact') {
           domContainer.style.width = '100%';
           domContainer.style.height = '100%';
+        } else {
+          const sz = getDomLayoutSize();
+          domContainer.style.width = `${sz.width}px`;
+          domContainer.style.height = `${sz.height}px`;
         }
       } else {
         canvas.style.display = 'block';
         domContainer.style.display = 'none';
-        domContainer.classList.remove('exact-container');
-        stageEl.classList.remove('exact-stage');
+        domContainer.classList.remove('exact-container', 'dom-reflow-container');
+        stageEl.classList.remove('exact-stage', 'dom-stage');
       }
     }
     applyBackendLayout(backend);
@@ -674,15 +654,18 @@
       modeBtn.textContent = m.paginated ? 'Paginated' : 'Scroll';
       modeBtn.classList.toggle('active', m.paginated);
 
-      zoomIndicator.textContent = `${Math.round(m.zoom * 100)}%`;
+      zoomIndicator.textContent = backend === 'dom'
+        ? `${reflowPrefs.fontSizePct}%`
+        : `${Math.round(m.zoom * 100)}%`;
       const scaledW = Math.round(BASE_WIDTH * m.zoom);
       const scaledH = Math.round(BASE_HEIGHT * m.zoom);
       if (backend === 'exact') {
         domContainer.style.width = '100%';
         domContainer.style.height = '100%';
       } else if (backend === 'dom') {
-        domContainer.style.width = `${scaledW}px`;
-        domContainer.style.height = `${scaledH}px`;
+        const sz = getDomLayoutSize();
+        domContainer.style.width = `${sz.width}px`;
+        domContainer.style.height = `${sz.height}px`;
       } else {
         canvas.style.width = `${scaledW}px`;
         canvas.style.height = `${scaledH}px`;
@@ -690,9 +673,9 @@
 
       const engineLabel =
         backend === 'dom'
-          ? 'Host DOM + epub-core WASM'
+          ? 'Flowing Text (Plan D • Live Word Wrap)'
           : (backend === 'exact'
-            ? 'Mode 2 Exact (Pre-Paginated + perfect-freehand)'
+            ? 'Original Pages (Mode 2 • Vector PDF)'
             : 'Blitz + Vello CPU');
       const copyExtra = m.copyStatus ? ` • ${m.copyStatus}` : '';
       statusInfo.textContent =
@@ -762,12 +745,13 @@
     }
 
     function buildReaderOptions(activeBackend, opts = {}) {
+      const domSz = activeBackend === 'dom' ? getDomLayoutSize() : null;
       const readerOptions = {
         backend: activeBackend,
-        width: BASE_WIDTH,
-        height: BASE_HEIGHT,
+        width: domSz ? domSz.width : BASE_WIDTH,
+        height: domSz ? domSz.height : BASE_HEIGHT,
         hidpiScale: window.devicePixelRatio || 1,
-        zoom: opts.zoom !== undefined ? opts.zoom : (activeBackend === 'exact' ? null : currentZoom),
+        zoom: opts.zoom !== undefined ? opts.zoom : (activeBackend === 'dom' ? 1.0 : (activeBackend === 'exact' ? null : currentZoom)),
         paginated: opts.paginated !== undefined ? opts.paginated : true,
         onChange: syncUI,
         onExternalLink: (href) => {
@@ -780,8 +764,9 @@
           readerOptions.displayPrefs = opts.displayPrefs;
         }
         if (activeBackend === 'exact') {
-          if (opts.bookId || urlParams.get('book')) readerOptions.bookId = opts.bookId || urlParams.get('book');
-          const vm = urlParams.get('view');
+          const freshParams = new URLSearchParams(window.location.search);
+          if (opts.bookId || freshParams.get('book')) readerOptions.bookId = opts.bookId || freshParams.get('book');
+          const vm = freshParams.get('view');
           if (vm === 'pdf' || vm === 'tiles') readerOptions.viewMode = vm;
         }
       } else {
@@ -791,14 +776,15 @@
     }
 
     function syncReadingModeUI() {
-      viewOriginalBtn.classList.toggle('active', backend === 'exact');
-      viewFlowingBtn.classList.toggle('active', backend === 'dom');
-      reflowBar.style.display = backend === 'dom' ? 'flex' : 'none';
-      backendSelect.value = backend;
-      fontPctLabel.textContent = `${reflowPrefs.fontSizePct}%`;
-      reflowFontSelect.value = reflowPrefs.fontFamily;
-      reflowMarginSelect.value = reflowPrefs.marginPx === null ? '' : String(reflowPrefs.marginPx);
-      reflowThemeSelect.value = reflowPrefs.theme;
+      viewOriginalBtn?.classList.toggle('active', backend === 'exact');
+      viewFlowingBtn?.classList.toggle('active', backend === 'dom');
+      if (reflowBar) reflowBar.style.display = backend === 'dom' ? 'flex' : 'none';
+      if (reflowZoomBtn) reflowZoomBtn.style.display = backend === 'exact' ? 'inline-flex' : 'none';
+      if (fontPctLabel) fontPctLabel.textContent = `${reflowPrefs.fontSizePct}%`;
+      if (backend === 'dom') zoomIndicator.textContent = `${reflowPrefs.fontSizePct}%`;
+      if (reflowFontSelect) reflowFontSelect.value = reflowPrefs.fontFamily;
+      if (reflowMarginSelect) reflowMarginSelect.value = reflowPrefs.marginPx === null ? '' : String(reflowPrefs.marginPx);
+      if (reflowThemeSelect) reflowThemeSelect.value = reflowPrefs.theme;
     }
 
     async function switchBackendInPlace(nextBackend) {
@@ -838,7 +824,8 @@
         let loaded = false;
         if (activeBookId && prevAnchor?.spineHref) {
           try {
-            const srcUrl = `/api/books/${encodeURIComponent(activeBookId)}/source/${prevAnchor.spineHref}`;
+            const safeSpine = prevAnchor.spineHref.split('/').map(encodeURIComponent).join('/');
+            const srcUrl = `/api/books/${encodeURIComponent(activeBookId)}/source/${safeSpine}`;
             const r = await fetch(srcUrl);
             if (r.ok) {
               const html = await r.text();
@@ -866,25 +853,26 @@
     }
 
     async function main() {
-      sourceEditor.value = STARTER_HTML;
+      if (sourceEditor) sourceEditor.value = STARTER_HTML;
       await ensureDomPurify();
       syncReadingModeUI();
 
-      tabCodeBtn.addEventListener('click', () => setMobileTab('code'));
-      tabOutputBtn.addEventListener('click', () => setMobileTab('output'));
-      tabTocBtn.addEventListener('click', () => setMobileTab('toc'));
+      tabCodeBtn?.addEventListener('click', () => setMobileTab('code'));
+      tabOutputBtn?.addEventListener('click', () => setMobileTab('output'));
+      tabTocBtn?.addEventListener('click', () => setMobileTab('toc'));
 
-      backendSelect.addEventListener('change', async () => {
-        await switchBackendInPlace(backendSelect.value);
-      });
-      viewOriginalBtn.addEventListener('click', async () => {
+      viewOriginalBtn?.addEventListener('click', async () => {
         await switchBackendInPlace('exact');
       });
-      viewFlowingBtn.addEventListener('click', async () => {
+      viewFlowingBtn?.addEventListener('click', async () => {
         await switchBackendInPlace('dom');
       });
-      backOriginalBtn.addEventListener('click', async () => {
+      backOriginalBtn?.addEventListener('click', async () => {
         await switchBackendInPlace('exact');
+      });
+      reflowZoomBtn?.addEventListener('click', async () => {
+        reflowPrefs.fontSizePct = Math.min(260, reflowPrefs.fontSizePct + 20);
+        await switchBackendInPlace('dom');
       });
       const applyReflow = () => {
         syncReadingModeUI();
@@ -892,26 +880,50 @@
           reader.setDisplayPrefs({ ...reflowPrefs });
         }
       };
-      fontDecBtn.addEventListener('click', () => {
-        reflowPrefs.fontSizePct = Math.max(75, reflowPrefs.fontSizePct - 15);
+      fontDecBtn?.addEventListener('click', () => {
+        reflowPrefs.fontSizePct = Math.max(70, reflowPrefs.fontSizePct - 15);
         applyReflow();
       });
-      fontIncBtn.addEventListener('click', () => {
-        reflowPrefs.fontSizePct = Math.min(200, reflowPrefs.fontSizePct + 15);
+      fontIncBtn?.addEventListener('click', () => {
+        reflowPrefs.fontSizePct = Math.min(300, reflowPrefs.fontSizePct + 15);
         applyReflow();
       });
-      reflowFontSelect.addEventListener('change', () => {
+      reflowFontSelect?.addEventListener('change', () => {
         reflowPrefs.fontFamily = reflowFontSelect.value;
         applyReflow();
       });
-      reflowMarginSelect.addEventListener('change', () => {
+      reflowMarginSelect?.addEventListener('change', () => {
         reflowPrefs.marginPx = reflowMarginSelect.value ? Number(reflowMarginSelect.value) : null;
         applyReflow();
       });
-      reflowThemeSelect.addEventListener('change', () => {
+      reflowThemeSelect?.addEventListener('change', () => {
         reflowPrefs.theme = reflowThemeSelect.value;
         applyReflow();
       });
+
+      // Keep Flowing Text (Plan D) dynamically wrapped to viewport width on window/editor resize
+      if (typeof ResizeObserver === 'function') {
+        const ro = new ResizeObserver(() => {
+          if (backend !== 'dom' || !reader || typeof reader.setViewport !== 'function') return;
+          const sz = getDomLayoutSize();
+          domContainer.style.width = `${sz.width}px`;
+          domContainer.style.height = `${sz.height}px`;
+          reader.setViewport(sz.width, sz.height, window.devicePixelRatio || 1, 1.0);
+        });
+        ro.observe(stageEl);
+      }
+
+      // Two-finger trackpad pinch-to-zoom inside Flowing Text (Plan D) smoothly REFLOWS font size (word wrap!)
+      let domPinchTimer = null;
+      stageEl.addEventListener('wheel', (e) => {
+        if (backend !== 'dom' || (!e.ctrlKey && !e.metaKey)) return;
+        e.preventDefault();
+        const delta = -e.deltaY * 0.18;
+        reflowPrefs.fontSizePct = Math.round(Math.max(70, Math.min(300, reflowPrefs.fontSizePct + delta)));
+        syncReadingModeUI();
+        clearTimeout(domPinchTimer);
+        domPinchTimer = setTimeout(() => applyReflow(), 40);
+      }, { passive: false });
 
       reader = await createEpubReader(buildReaderOptions(backend));
 
@@ -928,14 +940,53 @@
       document.getElementById('file-btn').addEventListener('click', () => fileInput.click());
       fileInput.addEventListener('change', async () => {
         const file = fileInput.files && fileInput.files[0];
+        // Reset input value so re-uploading the same filename fires change again
+        fileInput.value = '';
         if (!file) return;
         if (/\.epub$/i.test(file.name)) {
           if (backend === 'dom' && typeof reader.openEpub === 'function') {
             const bytes = new Uint8Array(await file.arrayBuffer());
             await reader.openEpub(bytes);
             if (window.innerWidth <= 900) setMobileTab('output');
+          } else if (backend === 'exact') {
+            const fileBtn = document.getElementById('file-btn');
+            const origLabel = fileBtn.textContent;
+            fileBtn.disabled = true;
+            fileBtn.textContent = 'Rendering…';
+            statusInfo.textContent = `Uploading & rendering ${file.name}…`;
+            try {
+              const slug = file.name.replace(/\.epub$/i, '').toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || `upload-${Date.now().toString(36)}`;
+              const resp = await fetch(`/api/books/upload?id=${encodeURIComponent(slug)}&maxChapters=4&maxPagesPerChapter=6`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/epub+zip' },
+                body: await file.arrayBuffer(),
+              });
+              const data = await resp.json();
+              if (!resp.ok) {
+                statusInfo.textContent = `Upload failed: ${data.error || resp.status}`;
+              } else {
+                activeBookId = data.bookId;
+                reader.bookId = data.bookId;
+                const nextUrl = new URL(window.location.href);
+                nextUrl.searchParams.set('backend', 'exact');
+                nextUrl.searchParams.set('book', data.bookId);
+                nextUrl.searchParams.set('page', '1');
+                nextUrl.searchParams.delete('section');
+                window.history.replaceState({}, '', nextUrl.href);
+                // Refresh book dropdown & open the newly rendered book at page 1 immediately
+                reader._initialUrlHandled = false;
+                await reader.init();
+                if (reader.bookSelect) reader.bookSelect.value = data.bookId;
+                statusInfo.textContent = `Uploaded & ready: ${data.title} (${data.pageCount}p) — searchable & interactive!`;
+              }
+            } catch (err) {
+              statusInfo.textContent = `Upload error: ${err?.message || err}`;
+            } finally {
+              fileBtn.disabled = false;
+              fileBtn.textContent = origLabel;
+            }
           } else {
-            statusInfo.textContent = 'Opening .epub files requires Host DOM (Plan D) backend.';
+            statusInfo.textContent = 'Switch to Original Pages or Flowing Text to open .epub files.';
           }
           return;
         }
@@ -955,11 +1006,21 @@
       });
 
       zoomInBtn.addEventListener('click', () => {
+        if (backend === 'dom') {
+          reflowPrefs.fontSizePct = Math.min(300, reflowPrefs.fontSizePct + 15);
+          applyReflow();
+          return;
+        }
         const cur = reader?.getMetrics?.().zoom ?? currentZoom;
-        currentZoom = Math.min(4.0, +(Math.round((cur + 0.25) * 4) / 4).toFixed(2));
+        currentZoom = Math.min(10.0, +(Math.round((cur + 0.25) * 4) / 4).toFixed(2));
         reader.setZoom(currentZoom);
       });
       zoomOutBtn.addEventListener('click', () => {
+        if (backend === 'dom') {
+          reflowPrefs.fontSizePct = Math.max(70, reflowPrefs.fontSizePct - 15);
+          applyReflow();
+          return;
+        }
         const cur = reader?.getMetrics?.().zoom ?? currentZoom;
         currentZoom = Math.max(0.5, +(Math.round((cur - 0.25) * 4) / 4).toFixed(2));
         reader.setZoom(currentZoom);
@@ -969,11 +1030,12 @@
         tocSidebar.classList.toggle('hidden');
         tocToggleBtn.classList.toggle('active', !tocSidebar.classList.contains('hidden'));
       });
-      sourceToggleBtn.addEventListener('click', () => {
-        sourceDrawer.classList.toggle('hidden');
-        sourceToggleBtn.classList.toggle('active', !sourceDrawer.classList.contains('hidden'));
+      sourceToggleBtn?.addEventListener('click', () => {
+        sourceDrawer?.classList.toggle('hidden');
+        sourceToggleBtn.classList.toggle('active', !sourceDrawer?.classList.contains('hidden'));
       });
-      applySourceBtn.addEventListener('click', async () => {
+      applySourceBtn?.addEventListener('click', async () => {
+        if (!sourceEditor) return;
         const src = sourceEditor.value;
         const isXhtml = src.trimStart().startsWith('<?xml');
         await reader.loadSource(src, { isXhtml, fetchPending: true });

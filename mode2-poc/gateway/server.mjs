@@ -1,9 +1,11 @@
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import initDomWasm, {
+  EpubDomCore,
   mode2_grade_responses as wasmGradeResponses,
   mode2_merge_contiguous_rects as wasmMergeRects,
   mode2_sm2_review as wasmSm2Review,
@@ -43,6 +45,7 @@ const PORT = Number(process.env.PORT || 4173);
 const DEFAULT_TTL_SEC = Number(process.env.GATEWAY_TTL_SEC || 300);
 const DEFAULT_SECRET = process.env.GATEWAY_SECRET || crypto.randomBytes(32).toString('hex');
 const MAX_BODY_BYTES = 64 * 1024;
+const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 const MAX_SEARCH_MATCHES = 100;
 const MAX_GRADE_ATTEMPTS = 20;
 const MAX_RESPONSE_FIELDS = 500;
@@ -188,6 +191,171 @@ function sendJson(res, status, obj, extraHeaders = {}) {
 
 function sendTextError(res, status, errorCode) {
   sendJson(res, status, { error: errorCode });
+}
+
+function readBinaryBody(req, maxBytes = MAX_UPLOAD_BYTES) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    let aborted = false;
+    req.on('data', (chunk) => {
+      if (aborted) return;
+      total += chunk.length;
+      if (total > maxBytes) {
+        aborted = true;
+        chunks.length = 0;
+        const err = new Error('payload_too_large');
+        err.status = 413;
+        err.code = 'payload_too_large';
+        req.resume();
+        reject(err);
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (aborted) return;
+      resolve(Buffer.concat(chunks));
+    });
+    req.on('error', (err) => {
+      if (aborted) return;
+      aborted = true;
+      reject(err);
+    });
+  });
+}
+
+function slugifyBookId(rawName) {
+  const base = String(rawName || 'uploaded-book')
+    .replace(/\.epub$/i, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+  return base || `upload-${crypto.randomBytes(4).toString('hex')}`;
+}
+
+function stageUploadedEpub(zipBytes, outDir, maxChapters = 8) {
+  if (!gatewayWasmReady) {
+    throw new Error('epub_core_wasm_unavailable');
+  }
+  const core = new EpubDomCore();
+  const stagedDir = path.join(outDir, 'staged');
+  fs.rmSync(outDir, { recursive: true, force: true });
+  fs.mkdirSync(stagedDir, { recursive: true });
+  try {
+    const meta = core.open_epub(new Uint8Array(zipBytes));
+    const opfXml = new TextDecoder().decode(core.get_entry_bytes(meta.opfPath));
+    const opfIsFxl = /pre-paginated/i.test(opfXml);
+    const warnings = [...(meta.warnings || [])];
+
+    // Check encryption.xml and reject DRM-encrypted non-font resources safely
+    const encMap = new Map();
+    try {
+      const encXml = new TextDecoder().decode(core.get_entry_bytes('META-INF/encryption.xml'));
+      for (const blk of encXml.match(/<[^>]*EncryptedData[\s\S]*?<\/[^>]*EncryptedData>/gi) || []) {
+        const alg = /Algorithm\s*=\s*["']([^"']+)["']/i.exec(blk)?.[1] || '';
+        const uri = /URI\s*=\s*["']([^"']+)["']/i.exec(blk)?.[1]?.replace(/^\/+/, '') || '';
+        if (alg && uri) encMap.set(uri, alg);
+      }
+    } catch {
+      // no encryption.xml
+    }
+
+    for (const item of meta.manifest || []) {
+      const mt = (item.mediaType || '').toLowerCase();
+      if (mt.includes('xhtml') || mt.includes('html')) continue;
+      if (encMap.has(item.href)) {
+        warnings.push(`Skipped encrypted resource: ${item.href}`);
+        continue;
+      }
+      const normHref = normalizePosixRel(item.href);
+      if (!normHref) continue;
+      let raw;
+      try { raw = core.get_entry_bytes(item.href); } catch { continue; }
+      let outBytes = Buffer.from(raw);
+      if (mt.includes('css') || normHref.toLowerCase().endsWith('.css')) {
+        outBytes = Buffer.from(core.sanitize_css(outBytes.toString('utf8')), 'utf8');
+      }
+      const dest = path.resolve(stagedDir, normHref);
+      if (!isInsideDir(stagedDir, dest)) continue;
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, outBytes);
+    }
+
+    const spine = (meta.spine || []).slice(0, maxChapters);
+    const chapters = [];
+    for (let i = 0; i < spine.length; i++) {
+      const sp = spine[i];
+      if (encMap.has(sp.href)) {
+        warnings.push(`Skipped encrypted spine: ${sp.href}`);
+        continue;
+      }
+      const normHref = normalizePosixRel(sp.href);
+      if (!normHref) continue;
+      let rawText;
+      try { rawText = new TextDecoder().decode(core.get_entry_bytes(sp.href)); } catch { continue; }
+      const vpMeta = rawText.match(/<meta[^>]*viewport[^>]*>/i)?.[0] || '';
+      const fw = /width\s*=\s*["']?(\d+)/i.exec(vpMeta)?.[1];
+      const fh = /height\s*=\s*["']?(\d+)/i.exec(vpMeta)?.[1];
+      const isFxl = opfIsFxl || Boolean(fw && fh);
+      const width = fw ? Number(fw) : 520;
+      const height = fh ? Number(fh) : 680;
+      const clean = rawText
+        .replace(/<script\b[\s\S]*?<\/script>/gi, '')
+        .replace(/<script\b[^>]*\/?>/gi, '')
+        .replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi, (_m, o, css, c) => `${o}${core.sanitize_css(css)}${c}`);
+      const pageCss = isFxl
+        ? `@page{size:${width}px ${height}px;margin:0}html,body{margin:0;padding:0;width:${width}px;height:${height}px;overflow:hidden;box-sizing:border-box}*{animation:none!important;transition:none!important}`
+        : `@page{size:${width}px ${height}px;margin:0}html,body{margin:0;background:#fcfaf5;color:#18181b;box-sizing:border-box}h1,h2,h3,h4,h5,h6{break-after:avoid}p,li{widows:2;orphans:2}figure,img,svg,pre,blockquote,tr{break-inside:avoid}thead{display:table-header-group}img,svg{max-width:100%;height:auto}*{animation:none!important;transition:none!important}`;
+      const styleTag = `<style id="prepag-page-css">${pageCss}</style>`;
+      const lowerNorm = normHref.toLowerCase();
+      let finalDoc;
+      let outRel;
+      if (lowerNorm.endsWith('.svg')) {
+        outRel = normHref.replace(/\.[^.]+$/, '.html');
+        finalDoc = `<!DOCTYPE html><html dir="${meta.dir || 'ltr'}"><head><meta charset="utf-8"/><style>@page{size:${width}px ${height}px;margin:0}html,body{margin:0;padding:0;width:${width}px;height:${height}px;overflow:hidden;background:#fff}svg{width:100%;height:100%}</style></head><body>${clean}</body></html>`;
+      } else {
+        // Normalize ALL spine extensions (.xhtml, .xml, .htm, .html) to .html so Chrome always parses HTMLElement + .style!
+        outRel = /\.(xhtml|xml|htm)$/i.test(lowerNorm)
+          ? normHref.replace(/\.(xhtml|xml|htm)$/i, '.html')
+          : normHref;
+        // Strip <?xml ...?> processing instruction so Chrome uses HTML5 parsing cleanly
+        const htmlClean = clean.replace(/^\s*<\?xml[\s\S]*?\?>\s*/i, '');
+        finalDoc = /<\/head>/i.test(htmlClean)
+          ? htmlClean.replace(/<\/head>/i, `${styleTag}</head>`)
+          : `<!DOCTYPE html><html dir="${meta.dir || 'ltr'}"><head><meta charset="utf-8"/>${styleTag}</head><body>${htmlClean}</body></html>`;
+      }
+      const dest = path.resolve(stagedDir, outRel);
+      if (!isInsideDir(stagedDir, dest)) continue;
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, finalDoc, 'utf8');
+      const tm = /<title[^>]*>([^<]+)<\/title>/i.exec(rawText);
+      chapters.push({
+        id: sp.idref,
+        sourceHref: sp.href,
+        stagedFile: `staged/${outRel.replace(/\\/g, '/')}`,
+        layout: isFxl ? 'pre-paginated' : 'reflowable',
+        dir: meta.dir || 'ltr',
+        widthPx: width,
+        heightPx: height,
+        title: tm ? tm[1].trim() : `Section ${i + 1}`,
+      });
+    }
+    const stagedManifest = {
+      title: meta.title || 'Uploaded EPUB',
+      language: meta.language || '',
+      dir: meta.dir || 'ltr',
+      isEpub: true,
+      chapters,
+      obfuscatedFontsDecoded: 0,
+      warnings,
+    };
+    fs.writeFileSync(path.join(outDir, 'staged-manifest.json'), JSON.stringify(stagedManifest, null, 2));
+    return stagedManifest;
+  } finally {
+    try { core.close_epub(); } catch { /* ignore */ }
+  }
 }
 
 function readJsonBody(req) {
@@ -860,6 +1028,56 @@ export function createGatewayServer(options = {}) {
         return sendJson(res, 200, { books: listBooks() });
       }
 
+      // 1b. Upload & render an EPUB into Mode 2 (POST /api/books/upload?id=optional&maxChapters=6&maxPagesPerChapter=6)
+      if (pathname === '/api/books/upload' && method === 'POST') {
+        const zipBytes = await readBinaryBody(req, MAX_UPLOAD_BYTES);
+        if (zipBytes.length < 4 || zipBytes[0] !== 0x50 || zipBytes[1] !== 0x4b) {
+          return sendJson(res, 400, { error: 'invalid_epub_zip' });
+        }
+        const rawId = parsedUrl.searchParams.get('id') || req.headers['x-book-id'] || '';
+        const baseId = slugifyBookId(rawId || `upload-${Date.now().toString(36)}`);
+        const bookId = isSafeBookId(baseId) ? baseId : `upload-${crypto.randomBytes(4).toString('hex')}`;
+        const maxChapters = Math.max(1, Math.min(20, Number(parsedUrl.searchParams.get('maxChapters') || 6)));
+        const maxPagesPerChapter = Math.max(1, Math.min(20, Number(parsedUrl.searchParams.get('maxPagesPerChapter') || 6)));
+        const outDir = path.resolve(artifactsDir, bookId);
+        if (!isInsideDir(artifactsDir, outDir)) {
+          return sendJson(res, 400, { error: 'bad_book_id' });
+        }
+        let staged;
+        try {
+          staged = stageUploadedEpub(zipBytes, outDir, maxChapters);
+        } catch (err) {
+          return sendJson(res, 422, { error: 'epub_stage_failed', detail: String(err?.message || err) });
+        }
+        if (!staged.chapters.length) {
+          return sendJson(res, 422, { error: 'no_renderable_chapters' });
+        }
+        const workerPath = path.join(ROOT_DIR, 'mode2-poc', 'worker', 'render-book.mjs');
+        const renderRes = await new Promise((resolve) => {
+          let stderr = '';
+          const child = spawn(
+            process.execPath,
+            [workerPath, '--staged', outDir, '--out', outDir, '--maxChapters', String(maxChapters), '--maxPagesPerChapter', String(maxPagesPerChapter)],
+            { cwd: ROOT_DIR, stdio: ['ignore', 'ignore', 'pipe'] },
+          );
+          child.stderr.on('data', (d) => { stderr += d.toString(); if (stderr.length > 2000) stderr = stderr.slice(-2000); });
+          child.on('close', (code) => resolve({ code, stderr }));
+          child.on('error', (err) => resolve({ code: 1, stderr: String(err?.message || err) }));
+        });
+        if (renderRes.code !== 0) {
+          try { fs.rmSync(outDir, { recursive: true, force: true }); } catch { /* ignore */ }
+          return sendJson(res, 500, { error: 'render_failed', detail: renderRes.stderr.trim().slice(0, 500) });
+        }
+        const manifest = readManifest(bookId);
+        return sendJson(res, 201, {
+          bookId,
+          title: manifest?.title || staged.title,
+          pageCount: manifest?.pageCount || 0,
+          manifestUrl: `/api/books/${encodeURIComponent(bookId)}/manifest`,
+          readerUrl: `/host.html?backend=exact&book=${encodeURIComponent(bookId)}`,
+        });
+      }
+
       // 2. Mint session
       if (pathname === '/api/session' && method === 'POST') {
         const { sid, data } = getOrCreateSession(req, res);
@@ -876,7 +1094,8 @@ export function createGatewayServer(options = {}) {
       if (pathname === '/api/playlists' && method === 'POST') {
         const { data } = getOrCreateSession(req, res);
         const body = await readJsonBody(req);
-        const title = typeof body.title === 'string' ? body.title.trim() : '';
+        const rawTitle = typeof body.title === 'string' ? body.title : (typeof body.name === 'string' ? body.name : '');
+        const title = rawTitle.trim();
         if (!title || title.length > 120) {
           return sendJson(res, 400, { error: 'bad_title' });
         }
@@ -950,11 +1169,14 @@ export function createGatewayServer(options = {}) {
           if (p.tile3x) out.tile3xUrl = sign(`/books/${bookId}/${p.tile3x}`);
           if (p.tile4x) out.tile4xUrl = sign(`/books/${bookId}/${p.tile4x}`);
           if (p.forms) out.formsUrl = sign(`/books/${bookId}/${p.forms}`);
+          if (p.pagePdf) out.pagePdfUrl = sign(`/books/${bookId}/${p.pagePdf}`);
           if (p.chapterPdf) out.chapterPdfUrl = sign(`/books/${bookId}/${p.chapterPdf}`);
           return out;
         });
+        const hasAnswerKey = fs.existsSync(path.join(artifactsDir, bookId, 'private', 'answer-key.json'));
         return sendJson(res, 200, {
           ...manifest,
+          hasAnswerKey,
           watermark: `${data.userId} • ${new Date().toISOString().slice(0, 16)}Z`,
           quotaLeft: quota.remaining,
           quotaLimit: quota.limit,

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { PDFDocument } from 'pdf-lib';
 import { chromium } from 'playwright';
 
 /**
@@ -136,6 +137,7 @@ async function main() {
   const searchIndexPages = [];
   const warnings = [];
   const pdfChunks = [];
+  const pagePdfPaths = [];
   let globalPageIndex = 0;
   let totalChars = 0;
   let blockedRemoteCount = 0;
@@ -165,7 +167,6 @@ async function main() {
     const chaptersToRender = staged.chapters.slice(0, maxChapters);
     const chaptersDir = path.join(outDir, 'chapters');
     fs.mkdirSync(chaptersDir, { recursive: true });
-    let primaryPdfBytes = null;
     let chIdx = 0;
 
     for (const ch of chaptersToRender) {
@@ -182,20 +183,8 @@ async function main() {
       // Wait briefly for font/image layout settle (protocol-only since JS execution is disabled)
       await cdp.send('DOMSnapshot.captureSnapshot', { computedStyles: [] }).catch(() => {});
 
-      // Generate canonical Tagged Vector PDF for EVERY chapter (zero pixels, infinite sharpness!)
-      const pdfRes = await cdp.send('Page.printToPDF', {
-        preferCSSPageSize: true,
-        printBackground: true,
-        generateTaggedPDF: true,
-        generateDocumentOutline: true,
-      });
-      const chapterPdfBytes = Buffer.from(pdfRes.data, 'base64');
-      fs.writeFileSync(path.join(outDir, chapterPdfRel), chapterPdfBytes);
-      pdfChunks.push(chapterPdfBytes.length);
-      if (!primaryPdfBytes) {
-        primaryPdfBytes = chapterPdfBytes;
-        fs.writeFileSync(path.join(outDir, 'book.tagged.pdf'), primaryPdfBytes);
-      }
+      // Canonical 0.0px-aligned per-page Vector PDFs are captured inside the column loop below
+      // and merged into one complete book.tagged.pdf after all chapters finish.
 
       // Compute exact page layout in a privileged temporary evaluation context on a cloned read-only pass
       // (Re-enable script ONLY for our own trusted extractor after network is air-gapped & EPUB scripts are stripped)
@@ -431,9 +420,24 @@ async function main() {
             root.querySelectorAll('h1, h2, h3, h4, section[id], article[id]'),
           ).slice(0, 200).map(mapAnchor);
           const genericIds = Array.from(root.querySelectorAll('[id]'))
-            .filter((el) => !excludedSectionIds.has(el.id) && !inlineSkipTags.has(el.tagName.toUpperCase()))
+            .filter((el) => {
+              if (excludedSectionIds.has(el.id)) return false;
+              if (inlineSkipTags.has(el.tagName.toUpperCase())) return false;
+              if (el.closest('svg')) return false;
+              const role = (el.getAttribute('role') || '').toLowerCase();
+              if (role === 'doc-backlink') return false;
+              return true;
+            })
             .slice(0, 200)
             .map(mapAnchor);
+          // Collect ALL element IDs (including inline footnotes/anchors) with their Y position so mid-page hyperlinks scroll & pulse universally
+          const allElementIds = Array.from(root.querySelectorAll('[id]'))
+            .filter((el) => el.id && !excludedSectionIds.has(el.id))
+            .slice(0, 600)
+            .map((el) => {
+              const er = el.getBoundingClientRect();
+              return { id: el.id, left: er.left, top: er.top };
+            });
 
           // Collect label[for] text map for interactive form accessibility
           const labelMap = new Map();
@@ -460,18 +464,61 @@ async function main() {
             const r = el.getBoundingClientRect();
             if (r.width <= 0.5 || r.height <= 0.5) continue;
 
-            if (tag === 'A' && el.hasAttribute('href')) {
+            if (tag === 'A' && (el.hasAttribute('href') || el.hasAttribute('xlink:href'))) {
+              const href = el.getAttribute('href') || el.getAttribute('xlink:href') || '';
+              if (!href || /^(javascript|vbscript|data):/i.test(href.trim())) continue;
+              const linkText = (el.textContent || el.getAttribute('title') || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+              // Extract TIGHT per-line inline fragments using Range.getClientRects() so wrapped or
+              // inline links never produce a giant full-line / full-block rectangle!
+              let fragRects = [];
+              try {
+                const lRange = document.createRange();
+                lRange.selectNodeContents(el);
+                fragRects = Array.from(lRange.getClientRects()).filter((cr) => cr.width > 1 && cr.height > 1);
+              } catch { /* fallback below */ }
+              // Fallback for empty / image-only anchors (e.g. <a><img/></a>)
+              if (!fragRects.length) {
+                const elRects = Array.from(el.getClientRects()).filter((cr) => cr.width > 1 && cr.height > 1);
+                fragRects = elRects.length ? elRects : [r];
+              }
+              // Merge contiguous same-line glyph-run rects into ONE tight hitbox per wrapped visual line
+              const mergedFrags = [];
+              for (const fr of fragRects) {
+                const cy = fr.top + fr.height * 0.5;
+                const hit = mergedFrags.find((acc) => {
+                  const aCy = acc.top + acc.height * 0.5;
+                  const sameLine = Math.abs(cy - aCy) <= Math.max(fr.height, acc.height) * 0.6;
+                  const gap = Math.max(fr.left - (acc.left + acc.width), acc.left - (fr.left + fr.width));
+                  return sameLine && gap <= Math.max(18, fr.height * 1.4);
+                });
+                if (hit) {
+                  const minL = Math.min(hit.left, fr.left);
+                  const minT = Math.min(hit.top, fr.top);
+                  const maxR = Math.max(hit.left + hit.width, fr.left + fr.width);
+                  const maxB = Math.max(hit.top + hit.height, fr.top + fr.height);
+                  hit.left = minL;
+                  hit.top = minT;
+                  hit.width = maxR - minL;
+                  hit.height = maxB - minT;
+                } else {
+                  mergedFrags.push({ left: fr.left, top: fr.top, width: fr.width, height: fr.height });
+                }
+              }
               linkSeq++;
-              rawLinks.push({
-                id: `link-${linkSeq}`,
-                domId: el.id || '',
-                href: el.getAttribute('href') || '',
-                text: (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 120),
-                left: r.left,
-                top: r.top,
-                width: r.width,
-                height: r.height,
-              });
+              const linkId = `link-${linkSeq}`;
+              for (let fi = 0; fi < mergedFrags.length; fi++) {
+                const mf = mergedFrags[fi];
+                rawLinks.push({
+                  id: mergedFrags.length > 1 ? `${linkId}-${fi + 1}` : linkId,
+                  domId: el.id || '',
+                  href,
+                  text: linkText,
+                  left: mf.left,
+                  top: mf.top,
+                  width: mf.width,
+                  height: mf.height,
+                });
+              }
               continue;
             }
 
@@ -610,18 +657,43 @@ async function main() {
             nodeOrd++;
             const role = parentEl.tagName.toUpperCase();
             const dir = parentStyle.direction || origDir;
+            const writingMode = (parentStyle.writingMode || '').toLowerCase();
+            const isVertical = writingMode.startsWith('vertical');
+            const wm = isVertical ? (writingMode.includes('lr') ? 'vertical-lr' : 'vertical-rl') : 'horizontal-tb';
             const lang = parentEl.closest('[lang]')?.getAttribute('lang') || document.documentElement.lang || '';
             const blockId = getBlockId(parentEl);
             const seg = getSegmenter(lang);
+            const wordSeg = (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function')
+              ? new Intl.Segmenter(lang || undefined, { granularity: 'word' })
+              : null;
+            const cjkThaiRe = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}]/u;
 
-            // Split on whitespace only — NEVER break Devanagari matras/conjuncts or emoji ZWJ sequences!
+            // Split on whitespace, and further segment CJK/Thai/Lao/Khmer runs via Intl.Segmenter({granularity:'word'})
+            // while NEVER breaking Devanagari matras/conjuncts or emoji ZWJ sequences!
+            const tokens = [];
             const re = /\S+/g;
             let m;
             while ((m = re.exec(text)) !== null) {
-              const start = m.index;
-              const end = start + m[0].length;
-              const wordText = m[0];
-              const spInNode = end < text.length && /\s/.test(text[end]) ? 1 : 0;
+              const runStart = m.index;
+              const runText = m[0];
+              const runEnd = runStart + runText.length;
+              const spAfterRun = runEnd < text.length && /\s/.test(text[runEnd]) ? 1 : 0;
+              if (wordSeg && cjkThaiRe.test(runText)) {
+                const segs = Array.from(wordSeg.segment(runText));
+                for (let si = 0; si < segs.length; si++) {
+                  const p = segs[si];
+                  if (!p.segment) continue;
+                  const s0 = runStart + p.index;
+                  const s1 = s0 + p.segment.length;
+                  tokens.push({ start: s0, end: s1, wordText: p.segment, spInNode: si === segs.length - 1 ? spAfterRun : 0 });
+                }
+              } else {
+                tokens.push({ start: runStart, end: runEnd, wordText: runText, spInNode: spAfterRun });
+              }
+            }
+
+            for (const tk of tokens) {
+              const { start, end, wordText, spInNode } = tk;
 
               range.setStart(node, start);
               range.setEnd(node, end);
@@ -684,6 +756,7 @@ async function main() {
                   blockId,
                   role,
                   dir,
+                  wm,
                   lang,
                   spInNode: ri === rects.length - 1 ? spInNode : 0,
                   rawClusters,
@@ -706,42 +779,71 @@ async function main() {
               }
             }
 
-            // Group words into visual lines sorted top-to-bottom within same block/dir
+            // Group words into visual lines (horizontal: by Y, sorted top->bottom)
+            // or vertical columns (vertical-rl / vertical-lr: by X, sorted right->left or left->right)
             const lineBuckets = [];
             for (const wd of rawPageWords) {
+              const isVert = wd.wm && wd.wm.startsWith('vertical');
               const cy = wd.top + wd.height * 0.5;
+              const cx = wd.left + wd.width * 0.5;
               let best = null;
               let bestDist = Infinity;
               for (const lb of lineBuckets) {
-                if (lb.blockId !== wd.blockId || lb.dir !== wd.dir) continue;
-                const tol = Math.max(4, Math.min(lb.avgH, wd.height) * 0.6);
-                const dist = Math.abs(cy - lb.avgY);
-                if (dist <= tol && dist < bestDist) {
-                  best = lb;
-                  bestDist = dist;
+                if (lb.blockId !== wd.blockId || lb.dir !== wd.dir || lb.wm !== (wd.wm || 'horizontal-tb')) continue;
+                if (isVert) {
+                  const tol = Math.max(4, Math.min(lb.avgW, wd.width) * 0.65);
+                  const dist = Math.abs(cx - lb.avgX);
+                  if (dist <= tol && dist < bestDist) {
+                    best = lb;
+                    bestDist = dist;
+                  }
+                } else {
+                  const tol = Math.max(4, Math.min(lb.avgH, wd.height) * 0.6);
+                  const dist = Math.abs(cy - lb.avgY);
+                  if (dist <= tol && dist < bestDist) {
+                    best = lb;
+                    bestDist = dist;
+                  }
                 }
               }
               if (best) {
                 const k = best.items.length;
                 best.avgY = (best.avgY * k + cy) / (k + 1);
+                best.avgX = (best.avgX * k + cx) / (k + 1);
                 best.avgH = (best.avgH * k + wd.height) / (k + 1);
+                best.avgW = (best.avgW * k + wd.width) / (k + 1);
                 best.minTop = Math.min(best.minTop, wd.top);
                 best.minLeft = Math.min(best.minLeft, wd.left);
+                best.maxRight = Math.max(best.maxRight, wd.left + wd.width);
                 best.items.push(wd);
               } else {
                 lineBuckets.push({
                   blockId: wd.blockId,
                   dir: wd.dir,
+                  wm: wd.wm || 'horizontal-tb',
                   avgY: cy,
+                  avgX: cx,
                   avgH: wd.height,
+                  avgW: wd.width,
                   minTop: wd.top,
                   minLeft: wd.left,
+                  maxRight: wd.left + wd.width,
                   items: [wd],
                 });
               }
             }
 
             lineBuckets.sort((a, b) => {
+              const aVert = a.wm && a.wm.startsWith('vertical');
+              const bVert = b.wm && b.wm.startsWith('vertical');
+              if (aVert && bVert) {
+                if (a.wm === 'vertical-rl' && b.wm === 'vertical-rl') {
+                  if (Math.abs(b.maxRight - a.maxRight) > 4) return b.maxRight - a.maxRight;
+                } else if (Math.abs(a.minLeft - b.minLeft) > 4) {
+                  return a.minLeft - b.minLeft;
+                }
+                return a.minTop - b.minTop;
+              }
               if (Math.abs(a.minTop - b.minTop) > 4) return a.minTop - b.minTop;
               return a.minLeft - b.minLeft;
             });
@@ -753,15 +855,19 @@ async function main() {
 
             for (let li = 0; li < lineBuckets.length; li++) {
               const lb = lineBuckets[li];
+              const isLineVert = lb.wm && lb.wm.startsWith('vertical');
               const isLineRtl = lb.dir === 'rtl';
-              lb.items.sort((a, b) => (isLineRtl ? (b.left + b.width) - (a.left + a.width) : a.left - b.left));
+              lb.items.sort((a, b) => {
+                if (isLineVert) return a.top - b.top;
+                return isLineRtl ? (b.left + b.width) - (a.left + a.width) : a.left - b.left;
+              });
 
               const startIdx = pWords.length;
               for (let wi = 0; wi < lb.items.length; wi++) {
                 const wd = lb.items[wi];
                 const nextWd = wi + 1 < lb.items.length ? lb.items[wi + 1] : null;
                 let sp = wd.spInNode ? 1 : 0;
-                if (!sp && nextWd && nextWd.nodeId !== wd.nodeId) {
+                if (!sp && !isLineVert && nextWd && nextWd.nodeId !== wd.nodeId) {
                   const gap = isLineRtl
                     ? wd.left - (nextWd.left + nextWd.width)
                     : nextWd.left - (wd.left + wd.width);
@@ -783,6 +889,7 @@ async function main() {
                   r: [round1(localX), round1(wd.top), round1(wd.width), round1(wd.height)],
                   lang: wd.lang,
                   sp,
+                  ...(isLineVert ? { wm: lb.wm } : {}),
                   clusters,
                 });
 
@@ -796,7 +903,12 @@ async function main() {
                 charCount += wd.text.length + (sp ? 1 : 0);
               }
               const endIdx = pWords.length;
-              pLines.push({ id: li, dir: lb.dir, words: [startIdx, endIdx] });
+              pLines.push({
+                id: li,
+                dir: lb.dir,
+                ...(isLineVert ? { wm: lb.wm } : {}),
+                words: [startIdx, endIdx],
+              });
             }
 
             const pFigs = [];
@@ -843,6 +955,12 @@ async function main() {
             const pSemanticHeads = semanticHeadings.filter((hd) => hd.left >= pxStart && hd.left < pxEnd && hd.id);
             const pGenericHeads = genericIds.filter((hd) => hd.left >= pxStart && hd.left < pxEnd && hd.id);
             const pHeads = pSemanticHeads.length ? pSemanticHeads : pGenericHeads;
+            const pPageAnchors = allElementIds.filter((it) => it.left >= pxStart && it.left < pxEnd);
+            const pElementIds = Array.from(new Set(pPageAnchors.map((it) => it.id)));
+            const pAnchorY = {};
+            for (const it of pPageAnchors) {
+              if (!(it.id in pAnchorY)) pAnchorY[it.id] = norm5(Math.max(0, it.top) / h);
+            }
 
             // Skip phantom blank trailing column in multi-column reflowable layouts
             if (!isFxl && p > 0 && pWords.length === 0 && pFigs.length === 0 && pFields.length === 0) continue;
@@ -858,6 +976,8 @@ async function main() {
               fields: pFields,
               links: pLinks,
               sectionId: pHeads[0]?.id || '',
+              elementIds: pElementIds,
+              anchorY: pAnchorY,
             });
           }
 
@@ -972,6 +1092,56 @@ async function main() {
           width, height, deviceScaleFactor: 1, mobile: false,
         });
 
+        // Capture canonical 0.0px-aligned single-page Tagged Vector PDF directly from the EXACT masked column!
+        const pagePdfRel = `pages/${idStr}.pdf`;
+        await cdp.send('Emulation.setScriptExecutionDisabled', { value: false });
+        await page.evaluate(({ sx, w, h, fxl }) => {
+          document.getElementById('prepag-pdf-slice')?.remove();
+          const st = document.createElement('style');
+          st.id = 'prepag-pdf-slice';
+          st.textContent = `@page { size: ${w}px ${h}px; margin: 0; }`;
+          (document.head || document.documentElement).appendChild(st);
+          if (!fxl) {
+            const root = document.getElementById('prepag-root');
+            if (root && root.style) {
+              root.scrollLeft = 0;
+              root.style.setProperty('width', `${sx + w}px`, 'important');
+              root.style.setProperty('margin-left', `-${sx}px`, 'important');
+            }
+          }
+        }, { sx: scrollX, w: width, h: height, fxl: isFxl });
+        await cdp.send('Emulation.setScriptExecutionDisabled', { value: true });
+        const slicePdfRes = await cdp.send('Page.printToPDF', {
+          preferCSSPageSize: true,
+          printBackground: true,
+          generateTaggedPDF: true,
+          paperWidth: width / 96,
+          paperHeight: height / 96,
+          marginTop: 0,
+          marginBottom: 0,
+          marginLeft: 0,
+          marginRight: 0,
+          pageRanges: '1',
+        });
+        const slicePdfBuf = Buffer.from(slicePdfRes.data, 'base64');
+        const slicePdfAbs = path.join(outDir, pagePdfRel);
+        fs.writeFileSync(slicePdfAbs, slicePdfBuf);
+        pagePdfPaths.push(slicePdfAbs);
+        pdfChunks.push(slicePdfBuf.length);
+        await cdp.send('Emulation.setScriptExecutionDisabled', { value: false });
+        await page.evaluate(({ sx, fxl }) => {
+          document.getElementById('prepag-pdf-slice')?.remove();
+          if (!fxl) {
+            const root = document.getElementById('prepag-root');
+            if (root) {
+              root.style.removeProperty('width');
+              root.style.removeProperty('margin-left');
+              root.scrollLeft = sx;
+            }
+          }
+        }, { sx: scrollX, fxl: isFxl });
+        await cdp.send('Emulation.setScriptExecutionDisabled', { value: true });
+
         // Write text.json v2 (page-unit px coords + Intl.Segmenter clusters, NO fullText)
         totalChars += pData.charCount;
         fs.writeFileSync(
@@ -1024,8 +1194,9 @@ async function main() {
           thumb: `pages/${idStr}.thumb.webp`,
           text: `pages/${idStr}.text.json`,
           forms: `pages/${idStr}.forms.json`,
-          chapterPdf: chapterPdfRel,
-          chapterPdfPage: pData.localPage + 1,
+          pagePdf: pagePdfRel,
+          chapterPdf: pagePdfRel,
+          chapterPdfPage: 1,
           sha256_1x: sha256(buf1x),
           bytes1x: buf1x.length,
           bytes2x: buf2x.length,
@@ -1043,6 +1214,8 @@ async function main() {
           pageIndex: globalPageIndex - 1,
           spineHref: ch.sourceHref || ch.source_href,
           sectionId: pData.sectionId,
+          elementIds: pData.elementIds || [],
+          anchorY: pData.anchorY || {},
           printPageLabel: String(globalPageIndex),
         });
 
@@ -1057,6 +1230,26 @@ async function main() {
   } finally {
     await browser.close();
     server.close();
+  }
+
+  // Merge every canonical per-page Vector PDF into one complete book.tagged.pdf (ISS-03)
+  let mergedPdfBytes = 0;
+  let mergedPdfPages = 0;
+  if (pagePdfPaths.length > 0) {
+    const mergedDoc = await PDFDocument.create();
+    for (const pdfPath of pagePdfPaths) {
+      const srcBytes = fs.readFileSync(pdfPath);
+      const srcDoc = await PDFDocument.load(srcBytes);
+      const [copied] = await mergedDoc.copyPages(srcDoc, [0]);
+      mergedDoc.addPage(copied);
+    }
+    const outPdf = await mergedDoc.save();
+    fs.writeFileSync(path.join(outDir, 'book.tagged.pdf'), outPdf);
+    mergedPdfBytes = outPdf.byteLength;
+    mergedPdfPages = mergedDoc.getPageCount();
+    if (mergedPdfPages !== manifestPages.length) {
+      warnings.push(`Merged PDF page count (${mergedPdfPages}) != manifest pageCount (${manifestPages.length})`);
+    }
   }
 
   const elapsedMs = +(performance.now() - t0).toFixed(1);
@@ -1080,7 +1273,8 @@ async function main() {
     totalChars,
     artifacts: {
       pdf: 'book.tagged.pdf',
-      pdfBytes: pdfChunks[0] || 0,
+      pdfBytes: mergedPdfBytes,
+      pdfPageCount: mergedPdfPages,
       pageMap: 'page-map.json',
     },
     ...(warnings.length ? { warnings } : {}),
