@@ -524,7 +524,9 @@ impl EpubEngine {
         let (rw, rh) = self.render_dimensions();
         let total_scale = (self.hidpi_scale * self.zoom) as f64;
 
-        // Ensure layout is settled if external stylesheets were resolved asynchronously
+        // Ensure layout is settled and capture any scroll clamping applied by Blitz
+        // (e.g., on the last short page where `page.start_y > doc_height - page_h`).
+        let mut actual_scroll_y = self.scroll_y;
         if let Some(ref mut doc) = self.doc {
             doc.handle_messages();
             doc.set_viewport_scroll(Point {
@@ -532,12 +534,21 @@ impl EpubEngine {
                 y: self.scroll_y,
             });
             doc.resolve_frame(Timestamp::ZERO);
+            actual_scroll_y = doc.viewport_scroll().y;
         }
+
+        let extra_shift_px = if self.paginated {
+            ((self.scroll_y - actual_scroll_y).max(0.0) * total_scale)
+                .round()
+                .min(rh as f64) as usize
+        } else {
+            0
+        };
 
         let clip_height_px = if self.paginated {
             self.pages
                 .get(self.current_page)
-                .map(|p| (p.visible_height() * total_scale).min(rh as f64))
+                .map(|p| (p.visible_height() * total_scale).min((rh as f64) - (extra_shift_px as f64)))
                 .unwrap_or(rh as f64)
         } else {
             rh as f64
@@ -561,7 +572,9 @@ impl EpubEngine {
                 );
 
                 if let Some(doc) = doc_opt.as_mut() {
-                    let clip_rect = Rect::new(0.0, 0.0, rw as f64, clip_height_px);
+                    let clip_top = extra_shift_px as f64;
+                    let clip_bottom = (clip_top + clip_height_px).min(rh as f64);
+                    let clip_rect = Rect::new(0.0, clip_top, rw as f64, clip_bottom);
                     scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &clip_rect);
                     blitz_paint::paint_scene(scene, doc, total_scale, rw, rh, 0, 0);
                     scene.pop_layer();
@@ -571,6 +584,22 @@ impl EpubEngine {
         );
 
         unpremultiply_rgba_in_place(&mut self.pixel_buf);
+        // Shift clamped final page content flush to y=0 so canvas === geometry === overlay (0.00 px drift).
+        if extra_shift_px > 0 && extra_shift_px < rh as usize {
+            let row_bytes = (rw as usize) * 4;
+            let src_start = extra_shift_px * row_bytes;
+            let src_end = (rh as usize) * row_bytes;
+            if src_end <= self.pixel_buf.len() {
+                self.pixel_buf.copy_within(src_start..src_end, 0);
+                let tail_start = src_end - src_start;
+                for px in self.pixel_buf[tail_start..src_end].chunks_exact_mut(4) {
+                    px[0] = br;
+                    px[1] = bg;
+                    px[2] = bb;
+                    px[3] = ba;
+                }
+            }
+        }
         Ok(self.pixel_buf.clone())
     }
 

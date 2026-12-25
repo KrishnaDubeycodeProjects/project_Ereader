@@ -96,6 +96,7 @@ fn walk_node(
     }
 
     let pos = node.absolute_position(0.0, 0.0);
+    let doc_y = pos.y as f64;
     let layout = node.final_layout();
 
     if let Some(el) = node.element_data() {
@@ -106,7 +107,7 @@ fn walk_node(
                 .unwrap_or("")
                 .trim()
                 .to_string();
-            let top = pos.y as f64;
+            let top = doc_y;
             let h = layout.size.height as f64;
             let w = layout.size.width as f64;
             if h > 1.0 && top + h > page.start_y && top < page.end_y {
@@ -125,7 +126,7 @@ fn walk_node(
         if let Some(ref inline_layout) = el.inline_layout_data {
             let unrounded = node.unrounded_layout();
             let content_left = pos.x as f64 + unrounded.padding.left as f64 + unrounded.border.left as f64;
-            let content_top = pos.y as f64
+            let content_top = doc_y
                 + unrounded.padding.top as f64
                 + unrounded.border.top as f64
                 + inline_layout.block_offset as f64;

@@ -57,6 +57,17 @@ const DEFAULT_BLITZ_XHTML = `<!DOCTYPE html>
 </body>
 </html>`;
 
+/**
+ * Injects a generalized capture-mask style so Blitz/Taffy reserves the EXACT layout box
+ * for interactive controls while `OverlayHost` renders the single crisp live HTML control
+ * on top (zero ghost text, zero double borders — works for every HTML/XHTML file).
+ */
+function injectFormMaskCss(rawHtml) {
+  const maskStyle = '<style data-oh-mask="1">input,textarea,select,button{visibility:hidden!important;}</style>';
+  if (/<\/head>/i.test(rawHtml)) return rawHtml.replace(/<\/head>/i, `${maskStyle}</head>`);
+  return `${maskStyle}${rawHtml}`;
+}
+
 export class BlitzOverlayView {
   constructor(container, opts = {}) {
     this.container = container;
@@ -152,7 +163,7 @@ export class BlitzOverlayView {
       const f = loadInput.files?.[0];
       if (!f) return;
       const text = await f.text();
-      this.engine.load_document(text, null, /\.xhtml$/i.test(f.name));
+      this.engine.load_document(injectFormMaskCss(text), null, /\.xhtml$/i.test(f.name));
       this.engine.skip_pending_assets();
       this.renderCurrentPage();
       this._setStatus(`Loaded ${f.name} locally (0 server)`);
@@ -177,7 +188,7 @@ export class BlitzOverlayView {
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     this.engine.set_viewport(this.width, this.height, dpr, 1.0);
     this.engine.set_paginated(true);
-    this.engine.load_document(xhtml, 'https://epub.local/chapter.xhtml', false);
+    this.engine.load_document(injectFormMaskCss(xhtml), 'https://epub.local/chapter.xhtml', false);
     this.engine.skip_pending_assets();
     this.engine.set_typography_prefs(this.fontScale, 1.5, 28, this.theme);
 

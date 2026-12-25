@@ -144,10 +144,13 @@ fn walk_overlay(
             } else {
                 tag.to_string()
             };
-            let value = node
+            let mut value = node
                 .attr(markup5ever::local_name!("value"))
                 .unwrap_or("")
                 .to_string();
+            if tag == "button" && value.is_empty() {
+                value = collect_plain_text(doc, node_id);
+            }
             let placeholder = node
                 .attr(markup5ever::local_name!("placeholder"))
                 .unwrap_or("")
@@ -184,7 +187,7 @@ fn walk_overlay(
             let unrounded = node.unrounded_layout();
             let content_left =
                 pos.x as f64 + unrounded.padding.left as f64 + unrounded.border.left as f64;
-            let content_top = pos.y as f64
+            let content_top = top
                 + unrounded.padding.top as f64
                 + unrounded.border.top as f64
                 + inline_layout.block_offset as f64;

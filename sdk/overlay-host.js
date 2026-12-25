@@ -437,7 +437,14 @@ export class OverlayHost {
       }
       el.className = 'oh-form-control';
       el.dataset.fieldId = f.id;
-      el.style.cssText = `position:absolute;pointer-events:auto;box-sizing:border-box;left:${x}px;top:${y}px;width:${Math.max(18, w)}px;height:${Math.max(18, h)}px;`;
+      const isBtn = f.kind === 'button' || f.kind === 'submit' || f.kind === 'reset';
+      const isChk = f.kind === 'checkbox' || f.kind === 'radio';
+      const baseStyle = isBtn
+        ? 'background:#2563eb;color:#ffffff;border:1px solid #1d4ed8;border-radius:4px;font:600 11.5px/1 system-ui,sans-serif;padding:0 10px;cursor:pointer;white-space:nowrap;'
+        : isChk
+          ? 'background:#ffffff;cursor:pointer;margin:0;'
+          : 'background:#ffffff;color:#0f172a;border:1.5px solid #2563eb;border-radius:3px;font:12px/1.25 system-ui,sans-serif;padding:2px 6px;';
+      el.style.cssText = `position:absolute;pointer-events:auto;box-sizing:border-box;margin:0;left:${x}px;top:${y}px;width:${Math.max(isBtn ? 48 : 18, w)}px;height:${Math.max(isBtn ? 24 : 18, h)}px;${baseStyle}`;
       this.formLayer.appendChild(el);
     }
   }
