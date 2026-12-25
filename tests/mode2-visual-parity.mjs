@@ -163,7 +163,7 @@ async function captureBookOnEngine(browser, spec, baseUrl, bookId) {
           } catch {}
         }
         return false;
-      }, { timeout: 30000 });
+      }, null, { timeout: 30000 });
     } catch (waitErr) {
       const diag = await page.evaluate(() => {
         const c = document.querySelector('.exact-pdf-canvas');
@@ -262,24 +262,54 @@ async function captureBookOnEngine(browser, spec, baseUrl, bookId) {
 
     // Scroll Mode parity check: confirm real non-blank PDF canvas renders in slot 0
     await page.click('#mode-btn');
-    await page.waitForFunction(() => {
-      const btn = document.getElementById('mode-btn');
-      if (!btn || btn.textContent?.trim() !== 'Scroll') return false;
-      const slots = document.querySelectorAll('.exact-page-slot');
-      if (slots.length < 1) return false;
-      const c = slots[0].querySelector('canvas.exact-pdf-canvas');
-      if (!c || getComputedStyle(c).display === 'none' || c.width === 0 || c.height === 0) return false;
-      try {
-        const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
-        let dark = 0;
-        for (let i = 0; i < d.length; i += 16) {
-          if (d[i] < 180 && d[i + 1] < 180 && d[i + 2] < 180) dark++;
+    try {
+      await page.waitForFunction(() => {
+        const btn = document.getElementById('mode-btn');
+        if (!btn || btn.textContent?.trim() !== 'Scroll') return false;
+        const slots = document.querySelectorAll('.exact-page-slot');
+        if (slots.length < 1) return false;
+        const c = slots[0].querySelector('canvas.exact-pdf-canvas');
+        if (!c || getComputedStyle(c).display === 'none' || c.width === 0 || c.height === 0) return false;
+        try {
+          const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+          let dark = 0;
+          for (let i = 0; i < d.length; i += 16) {
+            if (d[i] < 180 && d[i + 1] < 180 && d[i + 2] < 180) dark++;
+          }
+          return dark > 100;
+        } catch {
+          return false;
         }
-        return dark > 100;
-      } catch {
-        return false;
-      }
-    }, { timeout: 25000 });
+      }, null, { timeout: 25000 });
+    } catch {
+      const diag = await page.evaluate(() => {
+        const btn = document.getElementById('mode-btn');
+        const slots = Array.from(document.querySelectorAll('.exact-page-slot'));
+        const c = slots[0]?.querySelector('canvas.exact-pdf-canvas');
+        let dark = -1;
+        if (c && c.width > 0 && c.height > 0) {
+          try {
+            const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+            dark = 0;
+            for (let i = 0; i < d.length; i += 16) {
+              if (d[i] < 180 && d[i + 1] < 180 && d[i + 2] < 180) dark++;
+            }
+          } catch { dark = -2; }
+        }
+        return {
+          modeLabel: btn?.textContent?.trim() || '',
+          slotCount: slots.length,
+          hasCanvas: Boolean(c),
+          display: c ? getComputedStyle(c).display : 'none',
+          w: c?.width || 0,
+          h: c?.height || 0,
+          dark,
+        };
+      }).catch(() => ({}));
+      throw new Error(
+        `[${spec.name}/${bookId}] Scroll Mode timeout: ${JSON.stringify(diag)} pageErrors=${JSON.stringify(errors)} consoleErrors=${JSON.stringify(consoleErrors.slice(0, 3))} failedReqs=${JSON.stringify(failedReqs.slice(0, 5))}`,
+      );
+    }
     await page.waitForTimeout(300);
 
     const scrollAudit = await page.evaluate(() => {
@@ -306,7 +336,7 @@ async function captureBookOnEngine(browser, spec, baseUrl, bookId) {
 
     // Toggle back to Paginated cleanly
     await page.click('#mode-btn');
-    await page.waitForFunction(() => document.getElementById('mode-btn')?.textContent?.trim() === 'Paginated', { timeout: 10000 });
+    await page.waitForFunction(() => document.getElementById('mode-btn')?.textContent?.trim() === 'Paginated', null, { timeout: 10000 });
 
     assert.equal(errors.length, 0, `${spec.name}/${bookId}: pageErrors=${errors.join('; ')}`);
     return {
