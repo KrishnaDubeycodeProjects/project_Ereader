@@ -274,7 +274,7 @@ async function captureBookOnEngine(browser, spec, baseUrl, bookId) {
           const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
           let dark = 0;
           for (let i = 0; i < d.length; i += 16) {
-            if (d[i] < 180 && d[i + 1] < 180 && d[i + 2] < 180) dark++;
+            if (d[i + 3] > 128 && d[i] < 180 && d[i + 1] < 180 && d[i + 2] < 180) dark++;
           }
           return dark > 100;
         } catch {
@@ -285,14 +285,16 @@ async function captureBookOnEngine(browser, spec, baseUrl, bookId) {
       const diag = await page.evaluate(() => {
         const btn = document.getElementById('mode-btn');
         const slots = Array.from(document.querySelectorAll('.exact-page-slot'));
-        const c = slots[0]?.querySelector('canvas.exact-pdf-canvas');
+        const slot0 = slots[0];
+        const c = slot0?.querySelector('canvas.exact-pdf-canvas');
+        const img = slot0?.querySelector('img.exact-page-img');
         let dark = -1;
         if (c && c.width > 0 && c.height > 0) {
           try {
             const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
             dark = 0;
             for (let i = 0; i < d.length; i += 16) {
-              if (d[i] < 180 && d[i + 1] < 180 && d[i + 2] < 180) dark++;
+              if (d[i + 3] > 128 && d[i] < 180 && d[i + 1] < 180 && d[i + 2] < 180) dark++;
             }
           } catch { dark = -2; }
         }
@@ -304,10 +306,13 @@ async function captureBookOnEngine(browser, spec, baseUrl, bookId) {
           w: c?.width || 0,
           h: c?.height || 0,
           dark,
+          imgDisplay: img ? getComputedStyle(img).display : 'none',
+          hasImgSrc: Boolean(img?.getAttribute('src')),
+          imgNatW: img?.naturalWidth || 0,
         };
       }).catch(() => ({}));
       throw new Error(
-        `[${spec.name}/${bookId}] Scroll Mode timeout: ${JSON.stringify(diag)} pageErrors=${JSON.stringify(errors)} consoleErrors=${JSON.stringify(consoleErrors.slice(0, 3))} failedReqs=${JSON.stringify(failedReqs.slice(0, 5))}`,
+        `[${spec.name}/${bookId}] Scroll Mode timeout: ${JSON.stringify(diag)} pageErrors=${JSON.stringify(errors)} consoleErrors=${JSON.stringify(consoleErrors.slice(0, 5))} failedReqs=${JSON.stringify(failedReqs.slice(0, 5))}`,
       );
     }
     await page.waitForTimeout(300);

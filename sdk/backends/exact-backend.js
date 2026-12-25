@@ -1019,6 +1019,8 @@ export class ExactEpubReader {
 
     const pdfCanvas = document.createElement('canvas');
     pdfCanvas.className = 'exact-pdf-canvas';
+    pdfCanvas.width = 0;
+    pdfCanvas.height = 0;
     pdfCanvas.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:100%;z-index:1;display:none;pointer-events:none;';
 
     const hlLayer = document.createElement('div');
@@ -4562,7 +4564,8 @@ export class ExactEpubReader {
     let pdfDoc;
     try {
       pdfDoc = await this._getPdfDocForPage(pm);
-    } catch {
+    } catch (err) {
+      console.error(`[exact] scroll PDF load failed (p${pageIndex}):`, err?.message || err);
       return false;
     }
     if (!pdfDoc || myTurn !== slot.pdfTurn || !slot.loaded || !slot.els || this._destroyed || this.paginated) return false;
@@ -4603,7 +4606,7 @@ export class ExactEpubReader {
       await task.promise;
     } catch (err) {
       if (err?.name !== 'RenderingCancelledException') {
-        return false;
+        console.error(`[exact] scroll PDF render failed (p${pageIndex}):`, err?.message || err);
       }
       return false;
     } finally {
