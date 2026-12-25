@@ -3,15 +3,21 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const ROOT = 'c:/Users/Krishana dubey/webassembly-examples/pro';
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, '..');
 const ART = path.join(ROOT, 'mode2-poc/artifacts');
 const { createGatewayServer } = await import(pathToFileURL(path.join(ROOT, 'mode2-poc/gateway/server.mjs')).href);
 const { chromium, firefox, webkit } = await import(pathToFileURL(path.join(ROOT, 'node_modules/playwright/index.mjs')).href);
 
 function findHeadlessShell() {
-  const base = path.join(process.env.LOCALAPPDATA || '', 'ms-playwright');
+  if (process.env.CHROME_HEADLESS_SHELL && fs.existsSync(process.env.CHROME_HEADLESS_SHELL)) {
+    return process.env.CHROME_HEADLESS_SHELL;
+  }
+  const localAppData = process.env.LOCALAPPDATA;
+  if (!localAppData) return undefined;
+  const base = path.join(localAppData, 'ms-playwright');
   if (fs.existsSync(base)) {
     for (const e of fs.readdirSync(base).sort().reverse()) {
       if (e.startsWith('chromium_headless_shell-')) {

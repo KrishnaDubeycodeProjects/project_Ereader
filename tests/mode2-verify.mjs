@@ -107,14 +107,15 @@ async function runBookInBrowser(browser, spec, baseUrl, bookId, expectedManifest
     // (Client-side rendered pixel & overlay parity across engines is verified separately in tests/mode2-visual-parity.mjs.)
     const p0 = expectedManifest.pages[0];
     const isSlimPdf = expectedManifest.engine?.format === 'pdf' || !p0.webp1xUrl;
+    let assetSha = '';
     if (isSlimPdf) {
       const pdfRes = await fetch(`${baseUrl}${p0.pagePdfUrl}`);
       assert.equal(pdfRes.status, 200, `${spec.name}: pagePdfUrl returned HTTP ${pdfRes.status}`);
       const pdfBuf = Buffer.from(await pdfRes.arrayBuffer());
       assert.ok(pdfBuf.subarray(0, 5).toString('ascii') === '%PDF-', `${spec.name}: invalid PDF header`);
+      assetSha = crypto.createHash('sha256').update(pdfBuf).digest('hex');
       if (p0.sha256Pdf) {
-        const pdfSha = crypto.createHash('sha256').update(pdfBuf).digest('hex');
-        assert.equal(pdfSha, p0.sha256Pdf, `${spec.name}: Artifact PDF SHA-256 mismatch!`);
+        assert.equal(assetSha, p0.sha256Pdf, `${spec.name}: Artifact PDF SHA-256 mismatch!`);
       }
     } else {
       const imgSrc = await page.evaluate(() => document.querySelector('.exact-page-img')?.src || '');
@@ -122,8 +123,8 @@ async function runBookInBrowser(browser, spec, baseUrl, bookId, expectedManifest
         const r = await fetch(url);
         return Array.from(new Uint8Array(await r.arrayBuffer()));
       }, imgSrc);
-      const tileSha = crypto.createHash('sha256').update(Buffer.from(imgBytes)).digest('hex');
-      assert.equal(tileSha, p0.sha256_1x, `${spec.name}: Artifact tile SHA-256 mismatch!`);
+      assetSha = crypto.createHash('sha256').update(Buffer.from(imgBytes)).digest('hex');
+      assert.equal(assetSha, p0.sha256_1x, `${spec.name}: Artifact tile SHA-256 mismatch!`);
     }
 
     // Measure rendered page box (PDF canvas or PNG tile) & watermark

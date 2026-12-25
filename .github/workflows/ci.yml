@@ -15,7 +15,7 @@ env:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
@@ -37,12 +37,20 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             plan-d/target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('plan-d/**/Cargo.lock', 'plan-d/**/Cargo.toml') }}
+            open-kfx/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('plan-d/**/Cargo.lock', 'plan-d/**/Cargo.toml', 'open-kfx/**/Cargo.lock', 'open-kfx/**/Cargo.toml') }}
 
       - name: Install root and worker dependencies
         run: |
           npm ci
           npm --prefix mode2-poc ci
+
+      - name: Install multilingual fonts for deterministic PDF rendering
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            fonts-noto-core \
+            fonts-noto-color-emoji
 
       - name: Install Playwright browsers
         run: npx playwright install --with-deps chromium firefox webkit
@@ -98,19 +106,33 @@ jobs:
       - name: Rust unit tests (epub-core)
         run: cargo test --manifest-path plan-d/crates/epub-core/Cargo.toml
 
+      - name: Rust unit tests & release build (open-kfx)
+        run: |
+          cargo test --manifest-path open-kfx/Cargo.toml
+          cargo build --release --manifest-path open-kfx/Cargo.toml
+
+      - name: Seed deterministic Mode 2 CI fixtures
+        run: node scripts/seed-ci-fixtures.mjs
+
+      - name: Ingest CI fixtures into Open-KFX
+        run: ./open-kfx/target/release/ingest mode2-poc/artifacts open-kfx/data/books 10
+
       - name: Mode 2 gateway & browser suite (Chromium)
         run: node tests/final-mode2-suite.mjs --browser=chromium
 
       - name: Cross-browser visual, overlay & scroll parity suite
-        run: node tests/mode2-visual-parity.mjs
+        run: node tests/mode2-visual-parity.mjs --books=repo-samples,complex-workbook,idpf-arabic-rtl
 
       - name: Unified system & drawing parity tests
         run: |
+          OPEN_KFX_DIR=open-kfx PORT=4192 ./open-kfx/target/release/kfx-gateway &
+          KFX_PID=$!
           node mode2-poc/gateway/server.mjs &
           GW_PID=$!
-          trap 'kill $GW_PID 2>/dev/null || true' EXIT
-          for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:4173/api/system/status >/dev/null 2>&1; then
+          trap 'kill $KFX_PID $GW_PID 2>/dev/null || true' EXIT
+          for i in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:4192/api/books >/dev/null 2>&1 \
+              && curl -fsS http://127.0.0.1:4173/api/system/status >/dev/null 2>&1; then
               break
             fi
             sleep 0.5

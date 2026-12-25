@@ -64,7 +64,9 @@ function findHeadlessShell() {
   if (process.env.CHROME_HEADLESS_SHELL && fs.existsSync(process.env.CHROME_HEADLESS_SHELL)) {
     return process.env.CHROME_HEADLESS_SHELL;
   }
-  const base = path.join(process.env.LOCALAPPDATA || '', 'ms-playwright');
+  const localAppData = process.env.LOCALAPPDATA;
+  if (!localAppData) return undefined;
+  const base = path.join(localAppData, 'ms-playwright');
   if (fs.existsSync(base)) {
     for (const entry of fs.readdirSync(base).sort().reverse()) {
       if (entry.startsWith('chromium_headless_shell-')) {
