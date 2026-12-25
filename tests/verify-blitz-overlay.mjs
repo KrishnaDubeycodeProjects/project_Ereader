@@ -47,8 +47,8 @@ async function run() {
   const selRects = await page.locator('.oh-sel-rect').count();
   assert(selRects >= 1, 'Expected flat selection rect over Blitz WASM');
 
-  // 2. Test commit-parity pen drawing directly over Blitz canvas!
-  await page.locator('.exact-blitz-overlay button', { hasText: /^Pen$/ }).click();
+  // 2. Test commit-parity pen drawing using the EXISTING main header Pen button!
+  await page.locator('.exact-topbar button[data-tool="pen"]').click();
   await page.waitForTimeout(80);
   await page.mouse.move(box.x + 120, box.y + 240);
   await page.mouse.down();
@@ -69,9 +69,10 @@ async function run() {
   assert(dBefore.length > 40, 'Expected live pen path over Blitz');
   assert.equal(dAfter, dBefore, 'Pen stroke over Blitz MUST remain 100% identical after pointerup');
 
-  // 3. Test Search highlight inside OverlayHost
-  await page.locator('.exact-blitz-overlay input[type="search"]').fill('Stylo');
-  await page.waitForTimeout(200);
+  // 3. Test Search highlight using the EXISTING main header Search button!
+  await page.locator('.exact-topbar button', { hasText: /^Search$/ }).click();
+  await page.locator('.exact-search-bar input[type="search"]').fill('Stylo');
+  await page.waitForTimeout(350);
   const searchHits = await page.locator('.oh-search-rect').count();
   assert(searchHits >= 1, 'Expected search highlight rect for "Stylo"');
 

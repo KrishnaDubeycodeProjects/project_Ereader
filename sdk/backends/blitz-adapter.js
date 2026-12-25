@@ -90,70 +90,31 @@ export class BlitzOverlayView {
     const shell = document.createElement('div');
     shell.style.cssText = 'display:flex;flex-direction:column;gap:10px;align-items:center;padding:8px 12px 24px;';
 
-    // Compact unified Blitz control bar
+    // Minimal inline status/reflow strip ONLY — Select/HL/Pen/Shapes/Search/Theme/Prev/Next
+    // are driven directly by the existing main reader header (zero duplicate toolbar!).
     const bar = document.createElement('div');
-    bar.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;gap:6px;background:#0f172a;color:#f8fafc;padding:6px 10px;border-radius:8px;font:600 11.5px/1.2 system-ui,sans-serif;max-width:760px;';
+    bar.className = 'blitz-subbar';
+    bar.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:4px 10px;border-radius:6px;background:rgba(15,23,42,0.06);color:#334155;font:500 11.5px/1.2 system-ui,sans-serif;max-width:760px;';
 
     const mkBtn = (txt, fn, title = '') => {
       const b = document.createElement('button');
       b.type = 'button';
       b.textContent = txt;
       if (title) b.title = title;
-      b.style.cssText = 'padding:4px 8px;border-radius:4px;border:1px solid #334155;background:#1e293b;color:#f8fafc;cursor:pointer;font:600 11px/1.1 system-ui,sans-serif;';
+      b.style.cssText = 'padding:2px 7px;border-radius:4px;border:1px solid #cbd5e1;background:#fff;color:#0f172a;cursor:pointer;font:600 11px/1.2 system-ui,sans-serif;';
       b.addEventListener('click', fn);
       return b;
     };
-
-    const badge = document.createElement('span');
-    badge.textContent = 'Blitz 0.3 + Stylo + Taffy + Parley';
-    badge.style.cssText = 'color:#93c5fd;margin-right:4px;';
-
-    const prevBtn = mkBtn('‹', () => this.goPage(this.engine.current_page() - 1), 'Previous page');
-    this._pageEl = document.createElement('span');
-    this._pageEl.textContent = '1/1';
-    const nextBtn = mkBtn('›', () => this.goPage(this.engine.current_page() + 1), 'Next page');
 
     const aMinus = mkBtn('A−', () => this.setFontScale(Math.max(0.75, +(this.fontScale - 0.15).toFixed(2))), 'Shrink font & live reflow');
     this._fontEl = document.createElement('span');
     this._fontEl.textContent = '100%';
     const aPlus = mkBtn('A+', () => this.setFontScale(Math.min(1.85, +(this.fontScale + 0.15).toFixed(2))), 'Grow font & live reflow');
-
-    const toolBtns = {};
-    for (const [id, lbl] of [['select', 'Select'], ['highlight', 'HL'], ['pen', 'Pen'], ['rect', 'Rect'], ['ellipse', 'Oval'], ['underline', 'Line']]) {
-      const tb = mkBtn(lbl, () => {
-        this.host?.setTool(id);
-        for (const [k, el] of Object.entries(toolBtns)) el.style.background = k === id ? '#2563eb' : '#1e293b';
-      });
-      toolBtns[id] = tb;
-    }
-    toolBtns.select.style.background = '#2563eb';
-
-    const copyBtn = mkBtn('Copy', async () => {
-      const txt = this.host?.selectedText || '';
-      if (!txt) { this._setStatus('Select text first'); return; }
-      try { await navigator.clipboard?.writeText?.(txt); } catch { /* ignore */ }
-      this._setStatus(`Copied ${txt.length} chars`);
-    });
-
-    this._searchInput = document.createElement('input');
-    this._searchInput.type = 'search';
-    this._searchInput.placeholder = 'Find…';
-    this._searchInput.style.cssText = 'width:88px;padding:3px 6px;border-radius:4px;border:1px solid #334155;background:#1e293b;color:#f8fafc;font:11px system-ui,sans-serif;';
-    this._searchInput.addEventListener('input', () => this.runSearch(this._searchInput.value));
-
-    const themeSel = document.createElement('select');
-    themeSel.style.cssText = 'padding:3px 6px;border-radius:4px;border:1px solid #334155;background:#1e293b;color:#f8fafc;font:11px system-ui,sans-serif;';
-    for (const t of ['light', 'sepia', 'dark', 'high-contrast']) {
-      const o = document.createElement('option');
-      o.value = t;
-      o.textContent = t;
-      if (t === this.theme) o.selected = true;
-      themeSel.appendChild(o);
-    }
-    themeSel.addEventListener('change', () => {
-      this.theme = themeSel.value;
-      this.applyTypography(false);
-    });
+    this._pageEl = document.createElement('span');
+    this._pageEl.textContent = 'p.1/1';
+    this._statusEl = document.createElement('span');
+    this._statusEl.style.cssText = 'color:#475569;';
+    this._statusEl.textContent = 'Initializing Blitz WASM…';
 
     const loadInput = document.createElement('input');
     loadInput.type = 'file';
@@ -169,18 +130,11 @@ export class BlitzOverlayView {
       this._setStatus(`Loaded ${f.name} locally (0 server)`);
     });
     const openBtn = mkBtn('Open HTML', () => loadInput.click(), 'Load a local HTML/XHTML file directly into Blitz WASM');
-    const backBtn = this.onBack ? mkBtn('Back to PDF', () => this.onBack()) : null;
 
-    bar.append(badge, prevBtn, this._pageEl, nextBtn, aMinus, this._fontEl, aPlus,
-      ...Object.values(toolBtns), copyBtn, this._searchInput, themeSel, openBtn, loadInput,
-      ...(backBtn ? [backBtn] : []));
-
-    this._statusEl = document.createElement('div');
-    this._statusEl.style.cssText = 'font:11.5px/1.3 system-ui,sans-serif;color:#475569;min-height:16px;';
-    this._statusEl.textContent = 'Initializing Blitz WASM…';
+    bar.append(aMinus, this._fontEl, aPlus, this._pageEl, openBtn, loadInput, this._statusEl);
 
     const stage = document.createElement('div');
-    shell.append(bar, this._statusEl, stage);
+    shell.append(bar, stage);
     this.container.appendChild(shell);
 
     const mod = await ensureBlitz();
@@ -272,8 +226,8 @@ export class BlitzOverlayView {
       if (targetPage >= 0) this.engine.go_to_page(targetPage);
     }
     this.renderCurrentPage();
-    if (this._searchInput?.value?.trim()?.length >= 2) {
-      this.runSearch(this._searchInput.value);
+    if (this._lastQuery && this._lastQuery.length >= 2) {
+      this.runSearch(this._lastQuery);
     }
     if (anchor?.quote) {
       this._setStatus(`${this._statusEl.textContent} • Anchor recovered`);
@@ -281,12 +235,13 @@ export class BlitzOverlayView {
   }
 
   runSearch(q) {
-    if (!this.engine || !this.host) return;
+    if (!this.engine || !this.host) return 0;
     const needle = String(q || '').trim().toLowerCase();
+    this._lastQuery = needle;
     const pi = this.engine.current_page();
     if (needle.length < 2) {
       this.host.setSearchRects(pi, []);
-      return;
+      return 0;
     }
     const geom = this.engine.get_page_geometry(pi);
     const hits = [];
@@ -297,5 +252,6 @@ export class BlitzOverlayView {
     }
     this.host.setSearchRects(pi, hits);
     this._setStatus(`Search "${needle}": ${hits.length} hit(s) on p.${pi + 1}`);
+    return hits.length;
   }
 }

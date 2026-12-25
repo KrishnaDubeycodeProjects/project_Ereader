@@ -1860,6 +1860,13 @@ export class ExactEpubReader {
       btn.classList.toggle('active', k === tool);
     }
     this._updateToolClasses();
+    if (this.viewMode === 'blitz' && this.blitzView?.host) {
+      this.blitzView.host.setTool(tool);
+      if (tool === 'highlight' && this.blitzView.host.selectedText) {
+        this.blitzView.host.commitHighlightFromSelection(this.highlightColor);
+      }
+      return;
+    }
     if (tool === 'highlight' && this.selection && this.getSelectedText()) {
       this._commitHighlightFromSelection();
     }
@@ -1870,6 +1877,10 @@ export class ExactEpubReader {
       this.theme = prefs.theme;
       this.shell.dataset.theme = this.theme;
       if (this.themeSelect) this.themeSelect.value = this.theme;
+      if (this.viewMode === 'blitz' && this.blitzView) {
+        this.blitzView.theme = this.theme;
+        this.blitzView.applyTypography(false);
+      }
     }
     this._emitChange();
   }
@@ -3047,6 +3058,11 @@ export class ExactEpubReader {
   async runSearch(q) {
     const query = String(q ?? '').trim();
     this.searchQuery = query;
+    if (this.viewMode === 'blitz' && this.blitzView) {
+      const n = this.blitzView.runSearch(query);
+      this.searchCount.textContent = n > 0 ? `1/${n}` : '0/0';
+      return;
+    }
     if (!this.bookId || query.length < 2) {
       this.searchMatches = [];
       this.searchIndex = -1;
@@ -4840,6 +4856,13 @@ export class ExactEpubReader {
   }
 
   goToPage(pageIndex) {
+    if (this.viewMode === 'blitz' && this.blitzView?.engine) {
+      this.blitzView.goPage(Math.floor(pageIndex));
+      const p = this.blitzView.engine.current_page();
+      this.pageJumpInput.value = String(p + 1);
+      this._emitChange();
+      return p;
+    }
     if (!this.manifest) return 0;
     const next = clamp(Math.floor(pageIndex), 0, Math.max(0, this.manifest.pageCount - 1));
     this.currentPage = next;

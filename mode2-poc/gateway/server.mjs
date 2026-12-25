@@ -46,7 +46,7 @@ const OPEN_KFX_URL = String(process.env.OPEN_KFX_URL || 'http://127.0.0.1:4192')
 const DEFAULT_TTL_SEC = Number(process.env.GATEWAY_TTL_SEC || 300);
 const DEFAULT_SECRET = process.env.GATEWAY_SECRET || crypto.randomBytes(32).toString('hex');
 const MAX_BODY_BYTES = 64 * 1024;
-const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
+const MAX_UPLOAD_BYTES = Number(process.env.MAX_UPLOAD_BYTES || 64 * 1024 * 1024);
 const MAX_SEARCH_MATCHES = 100;
 const MAX_GRADE_ATTEMPTS = 20;
 const MAX_RESPONSE_FIELDS = 500;
@@ -236,6 +236,24 @@ function slugifyBookId(rawName) {
   return base || `upload-${crypto.randomBytes(4).toString('hex')}`;
 }
 
+function safeDecodeHref(href) {
+  const s = String(href || '');
+  try { return decodeURIComponent(s); } catch { return s; }
+}
+
+function getZipEntryBytesSafe(core, href) {
+  try { return core.get_entry_bytes(href); } catch { /* try decoded */ }
+  const dec = safeDecodeHref(href);
+  if (dec !== href) {
+    try { return core.get_entry_bytes(dec); } catch { /* try encoded */ }
+  }
+  const enc = dec.split('/').map((seg) => encodeURIComponent(seg)).join('/');
+  if (enc !== href) {
+    try { return core.get_entry_bytes(enc); } catch { /* fall through */ }
+  }
+  throw new Error(`entry_not_found:${href}`);
+}
+
 function stageUploadedEpub(zipBytes, outDir, maxChapters = 8) {
   if (!gatewayWasmReady) {
     throw new Error('epub_core_wasm_unavailable');
@@ -266,14 +284,15 @@ function stageUploadedEpub(zipBytes, outDir, maxChapters = 8) {
     for (const item of meta.manifest || []) {
       const mt = (item.mediaType || '').toLowerCase();
       if (mt.includes('xhtml') || mt.includes('html')) continue;
-      if (encMap.has(item.href)) {
+      const decodedHref = safeDecodeHref(item.href);
+      if (encMap.has(item.href) || encMap.has(decodedHref)) {
         warnings.push(`Skipped encrypted resource: ${item.href}`);
         continue;
       }
-      const normHref = normalizePosixRel(item.href);
+      const normHref = normalizePosixRel(decodedHref);
       if (!normHref) continue;
       let raw;
-      try { raw = core.get_entry_bytes(item.href); } catch { continue; }
+      try { raw = getZipEntryBytesSafe(core, item.href); } catch { continue; }
       let outBytes = Buffer.from(raw);
       if (mt.includes('css') || normHref.toLowerCase().endsWith('.css')) {
         outBytes = Buffer.from(core.sanitize_css(outBytes.toString('utf8')), 'utf8');
@@ -284,39 +303,83 @@ function stageUploadedEpub(zipBytes, outDir, maxChapters = 8) {
       fs.writeFileSync(dest, outBytes);
     }
 
+    const manifestById = new Map((meta.manifest || []).map((it) => [it.id, it]));
     const spine = (meta.spine || []).slice(0, maxChapters);
     const chapters = [];
     for (let i = 0; i < spine.length; i++) {
       const sp = spine[i];
-      if (encMap.has(sp.href)) {
+      const decodedHref = safeDecodeHref(sp.href);
+      if (encMap.has(sp.href) || encMap.has(decodedHref)) {
         warnings.push(`Skipped encrypted spine: ${sp.href}`);
         continue;
       }
-      const normHref = normalizePosixRel(sp.href);
+      const normHref = normalizePosixRel(decodedHref);
       if (!normHref) continue;
-      let rawText;
-      try { rawText = new TextDecoder().decode(core.get_entry_bytes(sp.href)); } catch { continue; }
-      const vpMeta = rawText.match(/<meta[^>]*viewport[^>]*>/i)?.[0] || '';
-      const fw = /width\s*=\s*["']?(\d+)/i.exec(vpMeta)?.[1];
-      const fh = /height\s*=\s*["']?(\d+)/i.exec(vpMeta)?.[1];
-      const isFxl = opfIsFxl || Boolean(fw && fh);
-      const width = fw ? Number(fw) : 520;
-      const height = fh ? Number(fh) : 680;
-      const clean = rawText
-        .replace(/<script\b[\s\S]*?<\/script>/gi, '')
-        .replace(/<script\b[^>]*\/?>/gi, '')
-        .replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi, (_m, o, css, c) => `${o}${core.sanitize_css(css)}${c}`);
-      const pageCss = isFxl
-        ? `@page{size:${width}px ${height}px;margin:0}html,body{margin:0;padding:0;width:${width}px;height:${height}px;overflow:hidden;box-sizing:border-box}*{animation:none!important;transition:none!important}`
-        : `@page{size:${width}px ${height}px;margin:0}html,body{margin:0;background:#fcfaf5;color:#18181b;box-sizing:border-box}h1,h2,h3,h4,h5,h6{break-after:avoid}p,li{widows:2;orphans:2}figure,img,svg,pre,blockquote,tr{break-inside:avoid}thead{display:table-header-group}img,svg{max-width:100%;height:auto}*{animation:none!important;transition:none!important}`;
-      const styleTag = `<style id="prepag-page-css">${pageCss}</style>`;
       const lowerNorm = normHref.toLowerCase();
+      const spItem = manifestById.get(sp.idref);
+      const spMt = (spItem?.mediaType || '').toLowerCase();
+      const isSvgSpine = lowerNorm.endsWith('.svg') || spMt === 'image/svg+xml';
+      const isBitmapSpine = !isSvgSpine && (/\.(jpe?g|png|webp|gif|avif|bmp)$/i.test(lowerNorm) || spMt.startsWith('image/'));
+
+      let rawBytes;
+      try { rawBytes = getZipEntryBytesSafe(core, sp.href); } catch { continue; }
+
       let finalDoc;
       let outRel;
-      if (lowerNorm.endsWith('.svg')) {
-        outRel = normHref.replace(/\.[^.]+$/, '.html');
-        finalDoc = `<!DOCTYPE html><html dir="${meta.dir || 'ltr'}"><head><meta charset="utf-8"/><style>@page{size:${width}px ${height}px;margin:0}html,body{margin:0;padding:0;width:${width}px;height:${height}px;overflow:hidden;background:#fff}svg{width:100%;height:100%}</style></head><body>${clean}</body></html>`;
+      let width = 520;
+      let height = 680;
+      let isFxl = opfIsFxl;
+      let title = `Section ${i + 1}`;
+
+      if (isBitmapSpine) {
+        // Generalized bitmap-in-spine support (JPEG/PNG/WebP/GIF/AVIF/BMP)
+        const imgDest = path.resolve(stagedDir, normHref);
+        if (isInsideDir(stagedDir, imgDest)) {
+          fs.mkdirSync(path.dirname(imgDest), { recursive: true });
+          fs.writeFileSync(imgDest, Buffer.from(rawBytes));
+        }
+        isFxl = true;
+        const imgName = path.posix.basename(normHref).replace(/"/g, '&quot;');
+        outRel = normHref.replace(/\.[^.]+$/, '') + '.spine.html';
+        finalDoc = `<!DOCTYPE html><html dir="${meta.dir || 'ltr'}"><head><meta charset="utf-8"/><style>@page{size:${width}px ${height}px;margin:0}html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#fff;display:flex;align-items:center;justify-content:center}img{max-width:100%;max-height:100%;width:100%;height:100%;object-fit:contain;display:block}</style></head><body><img src="${imgName}" alt="Page ${i + 1}"/></body></html>`;
+      } else if (isSvgSpine) {
+        // Generalized SVG-in-spine support: strip XML PI & DOCTYPE, respect viewBox dimensions
+        const rawText = new TextDecoder().decode(rawBytes);
+        const svgClean = rawText
+          .replace(/^\s*<\?xml[\s\S]*?\?>\s*/i, '')
+          .replace(/<!DOCTYPE[\s\S]*?>\s*/i, '')
+          .replace(/<script\b[\s\S]*?<\/script>/gi, '')
+          .replace(/<script\b[^>]*\/?>/gi, '')
+          .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+        const vb = /viewBox\s*=\s*["']\s*[-\d.]+\s+[-\d.]+\s+([\d.]+)\s+([\d.]+)/i.exec(svgClean);
+        const sw = /<svg[^>]*\bwidth\s*=\s*["']?(\d+)/i.exec(svgClean);
+        const sh = /<svg[^>]*\bheight\s*=\s*["']?(\d+)/i.exec(svgClean);
+        if (vb && Number(vb[1]) > 0 && Number(vb[2]) > 0) {
+          width = Math.round(Number(vb[1]));
+          height = Math.round(Number(vb[2]));
+        } else if (sw && sh) {
+          width = Number(sw[1]);
+          height = Number(sh[1]);
+        }
+        isFxl = true;
+        outRel = normHref.replace(/\.[^.]+$/, '') + '.spine.html';
+        finalDoc = `<!DOCTYPE html><html dir="${meta.dir || 'ltr'}"><head><meta charset="utf-8"/><style>@page{size:${width}px ${height}px;margin:0}html,body{margin:0;padding:0;width:${width}px;height:${height}px;overflow:hidden;background:#fff}svg{width:100%;height:100%;display:block}</style></head><body>${svgClean}</body></html>`;
       } else {
+        const rawText = new TextDecoder().decode(rawBytes);
+        const vpMeta = rawText.match(/<meta[^>]*viewport[^>]*>/i)?.[0] || '';
+        const fw = /width\s*=\s*["']?(\d+)/i.exec(vpMeta)?.[1];
+        const fh = /height\s*=\s*["']?(\d+)/i.exec(vpMeta)?.[1];
+        isFxl = opfIsFxl || Boolean(fw && fh);
+        width = fw ? Number(fw) : 520;
+        height = fh ? Number(fh) : 680;
+        const clean = rawText
+          .replace(/<script\b[\s\S]*?<\/script>/gi, '')
+          .replace(/<script\b[^>]*\/?>/gi, '')
+          .replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi, (_m, o, css, c) => `${o}${core.sanitize_css(css)}${c}`);
+        const pageCss = isFxl
+          ? `@page{size:${width}px ${height}px;margin:0}html,body{margin:0;padding:0;width:${width}px;height:${height}px;overflow:hidden;box-sizing:border-box}*{animation:none!important;transition:none!important}`
+          : `@page{size:${width}px ${height}px;margin:0}html,body{margin:0;background:#fcfaf5;color:#18181b;box-sizing:border-box}h1,h2,h3,h4,h5,h6{break-after:avoid}p,li{widows:2;orphans:2}figure,img,svg,pre,blockquote,tr{break-inside:avoid}thead{display:table-header-group}img,svg{max-width:100%;height:auto}*{animation:none!important;transition:none!important}`;
+        const styleTag = `<style id="prepag-page-css">${pageCss}</style>`;
         // Normalize ALL spine extensions (.xhtml, .xml, .htm, .html) to .html so Chrome always parses HTMLElement + .style!
         outRel = /\.(xhtml|xml|htm)$/i.test(lowerNorm)
           ? normHref.replace(/\.(xhtml|xml|htm)$/i, '.html')
@@ -326,12 +389,13 @@ function stageUploadedEpub(zipBytes, outDir, maxChapters = 8) {
         finalDoc = /<\/head>/i.test(htmlClean)
           ? htmlClean.replace(/<\/head>/i, `${styleTag}</head>`)
           : `<!DOCTYPE html><html dir="${meta.dir || 'ltr'}"><head><meta charset="utf-8"/>${styleTag}</head><body>${htmlClean}</body></html>`;
+        const tm = /<title[^>]*>([^<]+)<\/title>/i.exec(rawText);
+        if (tm) title = tm[1].trim();
       }
       const dest = path.resolve(stagedDir, outRel);
       if (!isInsideDir(stagedDir, dest)) continue;
       fs.mkdirSync(path.dirname(dest), { recursive: true });
       fs.writeFileSync(dest, finalDoc, 'utf8');
-      const tm = /<title[^>]*>([^<]+)<\/title>/i.exec(rawText);
       chapters.push({
         id: sp.idref,
         sourceHref: sp.href,
@@ -340,7 +404,7 @@ function stageUploadedEpub(zipBytes, outDir, maxChapters = 8) {
         dir: meta.dir || 'ltr',
         widthPx: width,
         heightPx: height,
-        title: tm ? tm[1].trim() : `Section ${i + 1}`,
+        title,
       });
     }
     const stagedManifest = {
