@@ -29,10 +29,14 @@ async function runGatewayChecks(baseUrl, bookId) {
   const manifest = await mResp.json();
   assert.ok(manifest.pageCount >= 1, `Expected >=1 page in ${bookId}`);
 
-  // Valid signed tile -> 200 + watermark header
-  const tileUrl = `${baseUrl}${manifest.pages[0].webp1xUrl}`;
+  // Valid signed primary artifact (tile PNG/WebP OR slim vector PDF) -> 200 + watermark header
+  const p0 = manifest.pages[0];
+  const isSlimPdf = manifest.engine?.format === 'pdf' || !p0.webp1xUrl;
+  const primaryRel = isSlimPdf ? p0.pagePdfUrl : p0.webp1xUrl;
+  assert.ok(primaryRel, `Missing primary page artifact URL for ${bookId}`);
+  const tileUrl = `${baseUrl}${primaryRel}`;
   const okRes = await fetch(tileUrl, { headers: { Cookie: cookie } });
-  assert.equal(okRes.status, 200, `Expected 200 for valid signed tile`);
+  assert.equal(okRes.status, 200, `Expected 200 for valid signed artifact`);
   assert.ok(okRes.headers.get('x-content-watermark'), 'Missing X-Content-Watermark header');
 
   // Tampered sig -> 403
@@ -87,35 +91,55 @@ async function runBookInBrowser(browser, spec, baseUrl, bookId, expectedManifest
     });
     await page.waitForFunction(() => {
       const img = document.querySelector('.exact-page-img');
-      return img && img.complete && img.naturalWidth > 0 &&
-        (document.getElementById('status-info')?.textContent || '').includes('Mode 2 Exact');
+      const pdf = document.querySelector('.exact-pdf-canvas');
+      const imgOk = img && getComputedStyle(img).display !== 'none' && img.complete && img.naturalWidth > 0;
+      const pdfOk = pdf && getComputedStyle(pdf).display !== 'none' && pdf.width > 0 && pdf.height > 0;
+      return (imgOk || pdfOk) &&
+        (document.getElementById('status-info')?.textContent || '').includes('Original Pages (Mode 2');
     }, { timeout: 30000 });
     const bootMs = +(performance.now() - t0).toFixed(1);
 
-    // Ensure 9.8 MB Blitz WASM is NEVER fetched in Mode 2!
+    // Ensure removed Blitz WASM is NEVER fetched in Mode 2!
     const blitzFetched = requestedUrls.some((u) => u.includes('pro_bg.wasm'));
-    assert.equal(blitzFetched, false, `${spec.name}: Mode 2 must NOT fetch 9.8 MB pro_bg.wasm`);
+    assert.equal(blitzFetched, false, `${spec.name}: Mode 2 must NOT fetch removed pro_bg.wasm`);
 
-    // Artifact delivery parity check: verifies the fetched tile bytes match server manifest SHA-256.
-    // (Note: client-side rendered pixel & overlay parity is verified separately in tests/mode2-visual-parity.mjs.)
-    const imgSrc = await page.evaluate(() => document.querySelector('.exact-page-img')?.src || '');
-    const imgBytes = await page.evaluate(async (url) => {
-      const r = await fetch(url);
-      return Array.from(new Uint8Array(await r.arrayBuffer()));
-    }, imgSrc);
-    const tileSha = crypto.createHash('sha256').update(Buffer.from(imgBytes)).digest('hex');
-    assert.equal(tileSha, expectedManifest.pages[0].sha256_1x, `${spec.name}: Artifact tile SHA-256 mismatch!`);
+    // Artifact delivery parity check ONLY: verifies fetched artifact bytes match server manifest SHA-256.
+    // (Client-side rendered pixel & overlay parity across engines is verified separately in tests/mode2-visual-parity.mjs.)
+    const p0 = expectedManifest.pages[0];
+    const isSlimPdf = expectedManifest.engine?.format === 'pdf' || !p0.webp1xUrl;
+    if (isSlimPdf) {
+      const pdfRes = await fetch(`${baseUrl}${p0.pagePdfUrl}`);
+      assert.equal(pdfRes.status, 200, `${spec.name}: pagePdfUrl returned HTTP ${pdfRes.status}`);
+      const pdfBuf = Buffer.from(await pdfRes.arrayBuffer());
+      assert.ok(pdfBuf.subarray(0, 5).toString('ascii') === '%PDF-', `${spec.name}: invalid PDF header`);
+      if (p0.sha256Pdf) {
+        const pdfSha = crypto.createHash('sha256').update(pdfBuf).digest('hex');
+        assert.equal(pdfSha, p0.sha256Pdf, `${spec.name}: Artifact PDF SHA-256 mismatch!`);
+      }
+    } else {
+      const imgSrc = await page.evaluate(() => document.querySelector('.exact-page-img')?.src || '');
+      const imgBytes = await page.evaluate(async (url) => {
+        const r = await fetch(url);
+        return Array.from(new Uint8Array(await r.arrayBuffer()));
+      }, imgSrc);
+      const tileSha = crypto.createHash('sha256').update(Buffer.from(imgBytes)).digest('hex');
+      assert.equal(tileSha, p0.sha256_1x, `${spec.name}: Artifact tile SHA-256 mismatch!`);
+    }
 
-    // Measure rendered image box & invisible text layer
+    // Measure rendered page box (PDF canvas or PNG tile) & watermark
     const audit = await page.evaluate(() => {
       const img = document.querySelector('.exact-page-img');
+      const pdf = document.querySelector('.exact-pdf-canvas');
+      const usePdf = pdf && getComputedStyle(pdf).display !== 'none' && pdf.width > 0;
+      const el = usePdf ? pdf : img;
       const words = Array.from(document.querySelectorAll('.exact-word'));
       const wm = document.querySelector('.exact-watermark')?.textContent || '';
       return {
-        natW: img.naturalWidth,
-        natH: img.naturalHeight,
-        renW: Math.round(img.getBoundingClientRect().width),
-        renH: Math.round(img.getBoundingClientRect().height),
+        mode: usePdf ? 'pdf' : 'png',
+        natW: usePdf ? pdf.width : img.naturalWidth,
+        natH: usePdf ? pdf.height : img.naturalHeight,
+        renW: Math.round(el.getBoundingClientRect().width),
+        renH: Math.round(el.getBoundingClientRect().height),
         wordCount: words.length,
         sampleText: words.slice(0, 8).map((w) => w.textContent).join(' '),
         wmPresent: wm.length > 0,
@@ -162,7 +186,7 @@ async function runBookInBrowser(browser, spec, baseUrl, bookId, expectedManifest
       name: spec.name,
       skipped: false,
       bootMs,
-      tileSha: tileSha.slice(0, 12),
+      tileSha: assetSha.slice(0, 12),
       dims: `${audit.natW}x${audit.natH}`,
       wordCount: audit.wordCount,
       wmPresent: audit.wmPresent,
@@ -241,7 +265,7 @@ async function main() {
       summary.push({
         bookId,
         pages: manifest.pageCount,
-        sha: manifest.pages[0].sha256_1x.slice(0, 12),
+        sha: (manifest.pages[0].sha256Pdf || manifest.pages[0].sha256_1x || 'unhashed').slice(0, 12),
         dims: `${manifest.pages[0].widthPx}x${manifest.pages[0].heightPx}`,
         obfFonts: manifest.engine.obfuscatedFontsDecoded,
         blockedRemote: manifest.engine.blockedRemoteRequests,
@@ -250,7 +274,7 @@ async function main() {
       });
     }
 
-    console.log('\n=== SUMMARY TABLE (Artifact Delivery SHA-256 Parity — run mode2-visual-parity.mjs for rendered pixel parity) ===');
+    console.log('\n=== SUMMARY TABLE (Artifact Byte Integrity ONLY — NOT client rendered pixel parity) ===');
     for (const row of summary) {
       console.log(
         `- ${row.bookId}: ${row.pages}p | ${row.dims} | sha=${row.sha} | obfFonts=${row.obfFonts} | blockedRemote=${row.blockedRemote} | prepag=${row.renderMs}ms | browsers=${row.browsersPassed}/3 PASS`,

@@ -26,6 +26,8 @@
       margin: 0;
       padding: 0;
       height: 100%;
+      max-width: 100%;
+      overflow-x: hidden;
     }
     body {
       font-family: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -169,6 +171,8 @@
       flex: 1;
       display: flex;
       min-height: 0;
+      min-width: 0;
+      max-width: 100%;
       overflow: hidden;
     }
 
@@ -606,9 +610,8 @@
 
     const urlParams = new URLSearchParams(window.location.search);
     const backendParam = (urlParams.get('backend') || '').toLowerCase();
-    // Plan D removed from UI after benchmark: Mode 2 -> Plan D took 1,491 ms (14.9x over 100 ms target) with full reload flash.
-    // Keep only Mode 2 ('exact', default) and Blitz WASM ('blitz').
-    let backend = backendParam === 'blitz' ? 'blitz' : 'exact';
+    // Mode 2 ('exact') is the sole active reader backend.
+    let backend = 'exact';
     const stageEl = document.querySelector('section.stage');
 
     function getDomLayoutSize() {
@@ -671,12 +674,7 @@
         canvas.style.height = `${scaledH}px`;
       }
 
-      const engineLabel =
-        backend === 'dom'
-          ? 'Flowing Text (Plan D • Live Word Wrap)'
-          : (backend === 'exact'
-            ? 'Original Pages (Mode 2 • Vector PDF)'
-            : 'Blitz + Vello CPU');
+      const engineLabel = 'Original Pages (Mode 2)';
       const copyExtra = m.copyStatus ? ` • ${m.copyStatus}` : '';
       statusInfo.textContent =
         `${m.title || 'Untitled'} • ${m.renderWidth}×${m.renderHeight} px • ` +
@@ -789,13 +787,6 @@
 
     async function switchBackendInPlace(nextBackend) {
       const prevBackend = backend;
-      // Only fall back to full reload when involving the Blitz WASM backend.
-      if (prevBackend === 'blitz' || nextBackend === 'blitz') {
-        const nextUrl = new URL(window.location.href);
-        nextUrl.searchParams.set('backend', nextBackend);
-        window.location.href = nextUrl.href;
-        return;
-      }
       if (prevBackend === nextBackend) return;
       const prevMetrics = reader?.getMetrics?.() || {};
       const prevAnchor = typeof reader?.getCurrentAnchor === 'function' ? reader.getCurrentAnchor() : null;
@@ -1079,7 +1070,18 @@
 
     main().catch((err) => {
       console.error(err);
-      statusInfo.textContent = `Error: ${err}`;
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      const cleanMsg = rawMsg.replace(/^(Error:\s*)+/i, '').trim() || 'Unknown error';
+      statusInfo.textContent = `Error: ${cleanMsg}`;
+      if (reader && typeof reader._clearVisualSurface === 'function') {
+        reader._clearVisualSurface();
+      } else {
+        for (const cv of domContainer.querySelectorAll('.exact-pdf-canvas')) {
+          cv.width = 0;
+          cv.height = 0;
+          cv.style.display = 'none';
+        }
+      }
     });
   </script>
 </body>

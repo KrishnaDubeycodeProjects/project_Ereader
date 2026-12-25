@@ -78,25 +78,152 @@ function findHeadlessShell() {
   return undefined;
 }
 
+function isInsideDir(baseDir, candidate) {
+  const rel = path.relative(baseDir, candidate);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
 function startAirGapServer(rootDir) {
+  const resolvedRoot = path.resolve(rootDir);
   const server = http.createServer((req, res) => {
-    const reqPath = decodeURIComponent((req.url || '/').split('?')[0]);
-    const rel = reqPath.replace(/^\/+/, '');
-    const full = path.resolve(rootDir, rel);
-    if (!full.startsWith(path.resolve(rootDir)) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
+    let reqPath;
+    try {
+      reqPath = decodeURIComponent((req.url || '/').split('?')[0]);
+    } catch {
+      res.writeHead(400);
+      res.end('Bad request');
+      return;
+    }
+    if (reqPath.includes('\0') || reqPath.includes('\\')) {
       res.writeHead(404);
       res.end('Not found');
       return;
     }
-    const ext = path.extname(full).toLowerCase();
+    const rel = path.posix.normalize(reqPath.replace(/^\/+/, ''));
+    if (!rel || rel === '.' || rel.startsWith('..') || rel.startsWith('/') || rel.split('/').some((s) => s === '..')) {
+      res.writeHead(404);
+      res.end('Not found');
+      return;
+    }
+    const full = path.resolve(resolvedRoot, rel);
+    if (!isInsideDir(resolvedRoot, full) || !fs.existsSync(full)) {
+      res.writeHead(404);
+      res.end('Not found');
+      return;
+    }
+    let realRoot;
+    let realFull;
+    try {
+      realRoot = fs.realpathSync(resolvedRoot);
+      realFull = fs.realpathSync(full);
+    } catch {
+      res.writeHead(404);
+      res.end('Not found');
+      return;
+    }
+    if (!isInsideDir(realRoot, realFull) || fs.statSync(realFull).isDirectory()) {
+      res.writeHead(404);
+      res.end('Not found');
+      return;
+    }
+    const ext = path.extname(realFull).toLowerCase();
     res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': 'no-store' });
-    fs.createReadStream(full).pipe(res);
+    fs.createReadStream(realFull).pipe(res);
   });
   return new Promise((resolve) => {
     server.listen(0, '127.0.0.1', () => {
       resolve({ server, baseUrl: `http://127.0.0.1:${server.address().port}` });
     });
   });
+}
+
+const MEDIA_EXTS = new Set([
+  '.mp3', '.m4a', '.ogg', '.opus', '.wav', '.flac',
+  '.mp4', '.m4v', '.webm', '.ogv', '.vtt',
+]);
+
+function resolveAndCopyMedia(rawSrc, chStagedRel, bookDir, outDir) {
+  if (!rawSrc || typeof rawSrc !== 'string') return '';
+  const trimmed = rawSrc.trim();
+  if (!trimmed || trimmed.includes('\0')) return '';
+  if (/^(?:data:|blob:|javascript:|https?:|\/\/)/i.test(trimmed)) return '';
+
+  const noQuery = trimmed.split('#')[0].split('?')[0];
+  let decoded;
+  try {
+    decoded = decodeURIComponent(noQuery);
+  } catch {
+    return '';
+  }
+  const clean = decoded.replace(/\\/g, '/');
+  if (!clean || clean.includes('\0') || /^[a-zA-Z]:/.test(clean)) return '';
+
+  const chNorm = String(chStagedRel || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  const chDirPosix = path.posix.dirname(chNorm);
+  const candidatePosix = clean.startsWith('/')
+    ? path.posix.normalize(clean.replace(/^\/+/, ''))
+    : path.posix.normalize(path.posix.join(chDirPosix === '.' ? '' : chDirPosix, clean));
+  if (!candidatePosix || candidatePosix.startsWith('..') || candidatePosix.split('/').some((s) => s === '..' || s.toLowerCase() === 'private')) {
+    return '';
+  }
+
+  const ext = path.posix.extname(candidatePosix).toLowerCase();
+  if (!MEDIA_EXTS.has(ext)) return '';
+
+  let realBookDir;
+  try {
+    realBookDir = fs.realpathSync(bookDir);
+  } catch {
+    return '';
+  }
+
+  // Strip leading `staged/` for the clean public `media/<rel>` key
+  const mediaRel = candidatePosix.replace(/^staged\//i, '').replace(/^\/+/, '');
+  if (!mediaRel || mediaRel.startsWith('..') || mediaRel.split('/').some((s) => s === '..' || s.toLowerCase() === 'private')) {
+    return '';
+  }
+
+  const mediaRoot = path.resolve(outDir, 'media');
+  const destAbs = path.resolve(mediaRoot, mediaRel);
+  if (!isInsideDir(outDir, destAbs) || !isInsideDir(mediaRoot, destAbs)) return '';
+
+  // Reuse already-staged/copied file in outDir/media/<rel> if present
+  if (fs.existsSync(destAbs)) {
+    try {
+      const realDest = fs.realpathSync(destAbs);
+      if (isInsideDir(outDir, realDest) && fs.statSync(realDest).isFile()) {
+        return `media/${mediaRel}`;
+      }
+    } catch { /* fall through to source copy */ }
+  }
+
+  // Try exact resolved path under bookDir (and fallback with `staged/` prefix)
+  const srcCandidates = [
+    path.resolve(realBookDir, candidatePosix),
+    path.resolve(realBookDir, 'staged', mediaRel),
+  ];
+  for (const srcAbs of srcCandidates) {
+    if (!isInsideDir(realBookDir, srcAbs) || !fs.existsSync(srcAbs)) continue;
+    let realSrc;
+    try {
+      realSrc = fs.realpathSync(srcAbs);
+    } catch {
+      continue;
+    }
+    if (!isInsideDir(realBookDir, realSrc) || !fs.statSync(realSrc).isFile()) continue;
+    fs.mkdirSync(path.dirname(destAbs), { recursive: true });
+    fs.copyFileSync(realSrc, destAbs);
+    return `media/${mediaRel}`;
+  }
+
+  return '';
+}
+
+function writeFileAtomic(targetPath, data) {
+  const dir = path.dirname(targetPath);
+  const tmpPath = path.join(dir, `.${path.basename(targetPath)}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`);
+  fs.writeFileSync(tmpPath, data);
+  fs.renameSync(tmpPath, targetPath);
 }
 
 function sha256(buf) {
@@ -109,6 +236,7 @@ async function main() {
   const outDir = path.resolve(args.out || bookDir);
   const maxPagesPerChapter = Number(args.maxPagesPerChapter || 12);
   const maxChapters = Number(args.maxChapters || 6);
+  const slimMode = Boolean(args.slim || args.raster === 'none');
   const pagesDir = path.join(outDir, 'pages');
   fs.mkdirSync(pagesDir, { recursive: true });
 
@@ -124,6 +252,8 @@ async function main() {
     '--disable-background-networking',
     '--disable-component-update',
     '--no-first-run',
+    '--lang=en-US',
+    '--disable-gpu',
   ];
   const t0 = performance.now();
   const browser = await chromium.launch({
@@ -144,13 +274,16 @@ async function main() {
   let firstChapterDir = '';
 
   try {
+    const blockEpubJs = process.env.BLOCK_EPUB_JS === '1';
     const context = await browser.newContext({
       viewport: { width: 520, height: 680 },
       deviceScaleFactor: 1,
-      javaScriptEnabled: false, // Untrusted EPUB JS stays 100% disabled!
+      // Kept enabled by default so JS-driven EPUBs (e.g. <canvas>, DOM generators) render inside the air-gapped worker.
+      // Set BLOCK_EPUB_JS=1 to disable EPUB script execution when ingesting untrusted third-party books.
+      javaScriptEnabled: !blockEpubJs,
     });
 
-    // Strict air-gap: block ALL non-local requests!
+    // Strict air-gap: block ALL non-local requests (applies even when EPUB JS runs!)
     await context.route('**/*', (route) => {
       const url = route.request().url();
       if (url.startsWith(baseUrl) || url.startsWith('data:') || url.startsWith('blob:')) {
@@ -162,19 +295,16 @@ async function main() {
 
     const page = await context.newPage();
     const cdp = await context.newCDPSession(page);
-    await cdp.send('Emulation.setScriptExecutionDisabled', { value: true });
+    if (blockEpubJs) {
+      await cdp.send('Emulation.setScriptExecutionDisabled', { value: true });
+    }
 
     const chaptersToRender = staged.chapters.slice(0, maxChapters);
-    const chaptersDir = path.join(outDir, 'chapters');
-    fs.mkdirSync(chaptersDir, { recursive: true });
-    let chIdx = 0;
 
     for (const ch of chaptersToRender) {
       const width = Math.max(200, Math.min(2000, ch.widthPx || 520));
       const height = Math.max(200, Math.min(2400, ch.heightPx || 680));
       const isFxl = ch.layout === 'pre-paginated';
-      const chapterPdfRel = `chapters/ch_${String(chIdx).padStart(2, '0')}.pdf`;
-      chIdx++;
 
       await page.setViewportSize({ width, height });
       const chUrl = `${baseUrl}/${ch.staged_file || ch.stagedFile}`;
@@ -207,12 +337,95 @@ async function main() {
 
           const origDir = getComputedStyle(body).direction || chDir || 'ltr';
 
+          // Resolve <epub:switch> elements deterministically (keep first supported SVG/MathML case or epub:default)
+          const OPS_NS = 'http://www.idpf.org/2007/ops';
+          const SUPPORTED_NS = new Set([
+            'http://www.w3.org/2000/svg',
+            'http://www.w3.org/1998/math/mathml',
+          ]);
+          const isSwitchEl = (el) => {
+            if (!el || el.nodeType !== 1) return false;
+            const ln = (el.localName || '').toLowerCase();
+            const tn = (el.tagName || '').toLowerCase();
+            return (el.namespaceURI === OPS_NS && ln === 'switch') || tn.endsWith(':switch') || tn === 'epub:switch';
+          };
+          const isBranchEl = (el, name) => {
+            if (!el || el.nodeType !== 1) return false;
+            const ln = (el.localName || '').toLowerCase();
+            const tn = (el.tagName || '').toLowerCase();
+            return (el.namespaceURI === OPS_NS && ln === name) || tn.endsWith(`:${name}`) || tn === `epub:${name}`;
+          };
+          const switchNodes = Array.from(doc.querySelectorAll('*')).filter(isSwitchEl).reverse();
+          for (const sw of switchNodes) {
+            if (!sw.parentNode) continue;
+            const children = Array.from(sw.children);
+            const cases = children.filter((c) => isBranchEl(c, 'case'));
+            const defaults = children.filter((c) => isBranchEl(c, 'default'));
+            let chosen = cases.find((c) => {
+              const reqNs = (c.getAttribute('required-namespace') || c.getAttribute('requiredNamespace') || '').trim().toLowerCase();
+              return SUPPORTED_NS.has(reqNs);
+            });
+            if (!chosen) chosen = defaults[0] || null;
+            if (chosen) {
+              const frag = doc.createDocumentFragment();
+              while (chosen.firstChild) frag.appendChild(chosen.firstChild);
+              sw.parentNode.replaceChild(frag, sw);
+            } else {
+              sw.remove();
+            }
+          }
+
+          // Detect single-image cover pages so landscape/portrait covers fill the page box cleanly without clipping
+          const mediaCount = body.querySelectorAll('img, svg').length;
+          const proseLen = (body.innerText || body.textContent || '').replace(/\s+/g, ' ').trim().length;
+          const isSingleImageCover = mediaCount === 1 && proseLen < 120;
+
+          if (isFxl || isSingleImageCover) {
+            const coverSt = doc.createElement('style');
+            coverSt.id = 'prepag-cover-fit';
+            coverSt.textContent = `
+              html, body {
+                margin: 0 !important;
+                padding: 0 !important;
+                width: 100% !important;
+                height: 100% !important;
+                overflow: hidden !important;
+              }
+              body > img:only-child,
+              body > figure:only-child > img,
+              body > div:only-child > img:only-child,
+              body > figure:only-child > a:only-child > img:only-child,
+              #prepag-inner > img:only-child,
+              #prepag-inner > figure:only-child > img,
+              #prepag-inner > div:only-child > img:only-child,
+              #prepag-inner > figure:only-child > a:only-child > img:only-child {
+                width: 100% !important;
+                height: 100% !important;
+                object-fit: contain !important;
+                display: block !important;
+              }
+              body > figure:only-child,
+              body > div:only-child,
+              #prepag-inner > figure:only-child,
+              #prepag-inner > div:only-child {
+                margin: 0 !important;
+                padding: 0 !important;
+                width: 100% !important;
+                height: 100% !important;
+              }
+            `;
+            doc.head.appendChild(coverSt);
+          }
+
           // Ensure CSS multi-column paging matches exact viewport dimensions for deterministic slicing.
           // Force #prepag-root, body, and html to LTR so multi-column always lays columns left-to-right,
           // while #prepag-inner preserves origDir (e.g. RTL for Arabic/Hebrew) inside each column!
           if (!isFxl) {
             const st = doc.createElement('style');
             st.id = 'prepag-col-mode';
+            const rootPad = isSingleImageCover ? '0' : '28px 30px';
+            const colWidth = isSingleImageCover ? `${w}px` : `${w - 60}px`;
+            const colGap = isSingleImageCover ? '0' : '60px';
             st.textContent = `
               html, body {
                 margin: 0 !important;
@@ -227,15 +440,16 @@ async function main() {
                 box-sizing: border-box !important;
                 width: ${w}px !important;
                 height: ${h}px !important;
-                padding: 28px 30px !important;
-                column-width: ${w - 60}px !important;
-                column-gap: 60px !important;
+                padding: ${rootPad} !important;
+                column-width: ${colWidth} !important;
+                column-gap: ${colGap} !important;
                 column-fill: auto !important;
                 overflow: hidden !important;
                 direction: ltr !important;
               }
               #prepag-inner {
                 direction: ${origDir} !important;
+                ${isSingleImageCover ? 'width: 100% !important; height: 100% !important;' : ''}
               }
               h1, h2, h3, h4, h5, h6 { break-after: avoid; page-break-after: avoid; }
               p, li { widows: 2; orphans: 2; }
@@ -605,20 +819,48 @@ async function main() {
                 open: Boolean(el.open || el.hasAttribute('open')),
               });
             } else if (tag === 'CANVAS') {
-              rawFields.push({
-                ...base,
-                kind: 'canvas-pad',
-                canvasWidth: el.width,
-                canvasHeight: el.height,
-              });
+              // Generalized check: if page-load JS drew pixels into this <canvas> (e.g. charts, trees.epub artwork),
+              // preserve it in the captured PDF instead of masking/covering it with a blank scratch pad.
+              let hasDrawnPixels = false;
+              try {
+                if (el.width > 0 && el.height > 0) {
+                  const ctx = el.getContext('2d');
+                  if (ctx) {
+                    const data = ctx.getImageData(0, 0, Math.min(el.width, 64), Math.min(el.height, 64)).data;
+                    for (let k = 3; k < data.length; k += 16) {
+                      if (data[k] > 8) { hasDrawnPixels = true; break; }
+                    }
+                  }
+                }
+              } catch { /* tainted/webgl canvas — assume drawn */ hasDrawnPixels = true; }
+              if (hasDrawnPixels) {
+                el.setAttribute('data-prepag-drawn', '1');
+              } else {
+                rawFields.push({
+                  ...base,
+                  kind: 'canvas-pad',
+                  canvasWidth: el.width,
+                  canvasHeight: el.height,
+                });
+              }
             } else if (tag === 'AUDIO' || tag === 'VIDEO') {
-              rawFields.push({
+              const tracks = Array.from(el.querySelectorAll('track'))
+                .map((tr) => ({
+                  src: tr.getAttribute('src') || '',
+                  srclang: tr.getAttribute('srclang') || '',
+                  label: tr.getAttribute('label') || '',
+                  kind: tr.getAttribute('kind') || '',
+                }))
+                .filter((tr) => tr.src);
+              const mediaEntry = {
                 ...base,
                 kind: 'media',
                 mediaType: tag.toLowerCase(),
                 src: el.getAttribute('src') || el.querySelector('source')?.getAttribute('src') || '',
                 controls: el.hasAttribute('controls'),
-              });
+              };
+              if (tracks.length > 0) mediaEntry.tracks = tracks;
+              rawFields.push(mediaEntry);
             } else if (isEditable) {
               rawFields.push({
                 ...base,
@@ -986,6 +1228,21 @@ async function main() {
         { w: width, h: height, isFxl, maxPages: maxPagesPerChapter, origDir: layout.origDir },
       );
 
+      // Resolve & copy referenced <audio>/<video>/<track> media assets into outDir/media/
+      const chStagedRel = ch.staged_file || ch.stagedFile || '';
+      for (const pData of extractResult.pages) {
+        for (const f of pData.fields) {
+          if (f.kind !== 'media') continue;
+          f.src = resolveAndCopyMedia(f.src, chStagedRel, bookDir, outDir);
+          if (Array.isArray(f.tracks)) {
+            f.tracks = f.tracks
+              .map((tr) => ({ ...tr, src: resolveAndCopyMedia(tr.src, chStagedRel, bookDir, outDir) }))
+              .filter((tr) => tr.src);
+            if (f.tracks.length === 0) delete f.tracks;
+          }
+        }
+      }
+
       // Capture lossless PNG 1x/2x tiles + compact WebP thumbnail for each page
       for (const pData of extractResult.pages) {
         globalPageIndex++;
@@ -1002,81 +1259,88 @@ async function main() {
             if (!document.getElementById('prepag-mask-widgets')) {
               const mask = document.createElement('style');
               mask.id = 'prepag-mask-widgets';
-              mask.textContent = 'input,textarea,select,button,[contenteditable],audio,video,canvas{visibility:hidden!important}';
+              mask.textContent = 'input,textarea,select,button,[contenteditable],audio,video,canvas:not([data-prepag-drawn="1"]){visibility:hidden!important}';
               document.head.appendChild(mask);
             }
           },
           { sx: scrollX, fxl: isFxl },
         );
 
-        // Freeze JS before raster capture
+        // Freeze JS before raster/PDF capture
         await cdp.send('Emulation.setScriptExecutionDisabled', { value: true });
 
-        // 1x lossless PNG
-        await cdp.send('Emulation.setDeviceMetricsOverride', {
-          width, height, deviceScaleFactor: 1, mobile: false,
-        });
-        const shot1x = await cdp.send('Page.captureScreenshot', { format: 'png' });
-        const buf1x = Buffer.from(shot1x.data, 'base64');
-        fs.writeFileSync(path.join(pagesDir, `${idStr}.1x.png`), buf1x);
-
-        // 2x HiDPI lossless PNG (with graceful OOM fallback to 1x)
-        let buf2x = buf1x;
+        let buf1x = null;
+        let buf2x = null;
+        let buf3x = null;
+        let buf4x = null;
         let fallback2x = false;
-        try {
-          await cdp.send('Emulation.setDeviceMetricsOverride', {
-            width, height, deviceScaleFactor: 2, mobile: false,
-          });
-          const shot2x = await cdp.send('Page.captureScreenshot', { format: 'png' });
-          buf2x = Buffer.from(shot2x.data, 'base64');
-        } catch (err) {
-          fallback2x = true;
-          buf2x = buf1x;
-          const msg = `page ${idStr}: 2x PNG capture failed (${err?.message || err}); fell back to 1x`;
-          warnings.push(msg);
-          console.warn(`[MODE2 WARN] ${msg}`);
-        }
-        fs.writeFileSync(path.join(pagesDir, `${idStr}.2x.png`), buf2x);
-
-        // 3x Ultra-Crisp lossless PNG (keeps 150%-200% zoom on HiDPI displays razor-sharp)
-        let buf3x = buf2x;
         let fallback3x = false;
-        try {
-          await cdp.send('Emulation.setDeviceMetricsOverride', {
-            width, height, deviceScaleFactor: 3, mobile: false,
-          });
-          const shot3x = await cdp.send('Page.captureScreenshot', { format: 'png' });
-          buf3x = Buffer.from(shot3x.data, 'base64');
-        } catch (err) {
-          fallback3x = true;
-          buf3x = buf2x;
-          const msg = `page ${idStr}: 3x PNG capture failed (${err?.message || err}); fell back to 2x`;
-          warnings.push(msg);
-          console.warn(`[MODE2 WARN] ${msg}`);
-        }
-        fs.writeFileSync(path.join(pagesDir, `${idStr}.3x.png`), buf3x);
-
-        // 4x Zoom lossless PNG (under iOS 16.7M px cap for standard pages: 520*4 x 680*4 = 5.66M px)
-        let buf4x = buf3x;
         let fallback4x = false;
-        if ((width * 4) * (height * 4) <= 16_777_216) {
+
+        if (!slimMode) {
+          // 1x lossless PNG
+          await cdp.send('Emulation.setDeviceMetricsOverride', {
+            width, height, deviceScaleFactor: 1, mobile: false,
+          });
+          const shot1x = await cdp.send('Page.captureScreenshot', { format: 'png' });
+          buf1x = Buffer.from(shot1x.data, 'base64');
+          fs.writeFileSync(path.join(pagesDir, `${idStr}.1x.png`), buf1x);
+
+          // 2x HiDPI lossless PNG (with graceful OOM fallback to 1x)
+          buf2x = buf1x;
           try {
             await cdp.send('Emulation.setDeviceMetricsOverride', {
-              width, height, deviceScaleFactor: 4, mobile: false,
+              width, height, deviceScaleFactor: 2, mobile: false,
             });
-            const shot4x = await cdp.send('Page.captureScreenshot', { format: 'png' });
-            buf4x = Buffer.from(shot4x.data, 'base64');
+            const shot2x = await cdp.send('Page.captureScreenshot', { format: 'png' });
+            buf2x = Buffer.from(shot2x.data, 'base64');
           } catch (err) {
-            fallback4x = true;
-            buf4x = buf3x;
-            const msg = `page ${idStr}: 4x PNG capture failed (${err?.message || err}); fell back to 3x`;
+            fallback2x = true;
+            buf2x = buf1x;
+            const msg = `page ${idStr}: 2x PNG capture failed (${err?.message || err}); fell back to 1x`;
             warnings.push(msg);
             console.warn(`[MODE2 WARN] ${msg}`);
           }
-        } else {
-          fallback4x = true;
+          fs.writeFileSync(path.join(pagesDir, `${idStr}.2x.png`), buf2x);
+
+          // 3x Ultra-Crisp lossless PNG (keeps 150%-200% zoom on HiDPI displays razor-sharp)
+          buf3x = buf2x;
+          try {
+            await cdp.send('Emulation.setDeviceMetricsOverride', {
+              width, height, deviceScaleFactor: 3, mobile: false,
+            });
+            const shot3x = await cdp.send('Page.captureScreenshot', { format: 'png' });
+            buf3x = Buffer.from(shot3x.data, 'base64');
+          } catch (err) {
+            fallback3x = true;
+            buf3x = buf2x;
+            const msg = `page ${idStr}: 3x PNG capture failed (${err?.message || err}); fell back to 2x`;
+            warnings.push(msg);
+            console.warn(`[MODE2 WARN] ${msg}`);
+          }
+          fs.writeFileSync(path.join(pagesDir, `${idStr}.3x.png`), buf3x);
+
+          // 4x Zoom lossless PNG (under iOS 16.7M px cap for standard pages: 520*4 x 680*4 = 5.66M px)
+          buf4x = buf3x;
+          if ((width * 4) * (height * 4) <= 16_777_216) {
+            try {
+              await cdp.send('Emulation.setDeviceMetricsOverride', {
+                width, height, deviceScaleFactor: 4, mobile: false,
+              });
+              const shot4x = await cdp.send('Page.captureScreenshot', { format: 'png' });
+              buf4x = Buffer.from(shot4x.data, 'base64');
+            } catch (err) {
+              fallback4x = true;
+              buf4x = buf3x;
+              const msg = `page ${idStr}: 4x PNG capture failed (${err?.message || err}); fell back to 3x`;
+              warnings.push(msg);
+              console.warn(`[MODE2 WARN] ${msg}`);
+            }
+          } else {
+            fallback4x = true;
+          }
+          fs.writeFileSync(path.join(pagesDir, `${idStr}.4x.png`), buf4x);
         }
-        fs.writeFileSync(path.join(pagesDir, `${idStr}.4x.png`), buf4x);
 
         // Thumbnail (~180px wide) as compact WebP
         const thumbScale = +(180 / width).toFixed(4);
@@ -1124,8 +1388,11 @@ async function main() {
           pageRanges: '1',
         });
         const slicePdfBuf = Buffer.from(slicePdfRes.data, 'base64');
-        const slicePdfAbs = path.join(outDir, pagePdfRel);
-        fs.writeFileSync(slicePdfAbs, slicePdfBuf);
+        const slicePdfAbs = path.resolve(outDir, pagePdfRel);
+        if (!isInsideDir(outDir, slicePdfAbs)) {
+          throw new Error(`Refusing to write page PDF outside outDir: ${pagePdfRel}`);
+        }
+        writeFileAtomic(slicePdfAbs, slicePdfBuf);
         pagePdfPaths.push(slicePdfAbs);
         pdfChunks.push(slicePdfBuf.length);
         await cdp.send('Emulation.setScriptExecutionDisabled', { value: false });
@@ -1184,24 +1451,28 @@ async function main() {
           heightPx: height,
           aspect: +(width / height).toFixed(4),
           dir: pData.dir,
-          tileFormat: 'png',
-          tile1x: `pages/${idStr}.1x.png`,
-          tile2x: `pages/${idStr}.2x.png`,
-          tile3x: `pages/${idStr}.3x.png`,
-          tile4x: `pages/${idStr}.4x.png`,
-          webp1x: `pages/${idStr}.1x.png`,
-          webp2x: `pages/${idStr}.2x.png`,
+          tileFormat: slimMode ? 'pdf' : 'png',
+          ...(slimMode ? {} : {
+            tile1x: `pages/${idStr}.1x.png`,
+            tile2x: `pages/${idStr}.2x.png`,
+            tile3x: `pages/${idStr}.3x.png`,
+            tile4x: `pages/${idStr}.4x.png`,
+            webp1x: `pages/${idStr}.1x.png`,
+            webp2x: `pages/${idStr}.2x.png`,
+            sha256_1x: sha256(buf1x),
+            bytes1x: buf1x.length,
+            bytes2x: buf2x.length,
+            bytes3x: buf3x.length,
+            bytes4x: buf4x.length,
+          }),
           thumb: `pages/${idStr}.thumb.webp`,
           text: `pages/${idStr}.text.json`,
           forms: `pages/${idStr}.forms.json`,
           pagePdf: pagePdfRel,
           chapterPdf: pagePdfRel,
           chapterPdfPage: 1,
-          sha256_1x: sha256(buf1x),
-          bytes1x: buf1x.length,
-          bytes2x: buf2x.length,
-          bytes3x: buf3x.length,
-          bytes4x: buf4x.length,
+          sha256Pdf: sha256(slicePdfBuf),
+          bytesPdf: slicePdfBuf.length,
           bytesThumb: bufThumb.length,
           printLabel: String(globalPageIndex),
         };
@@ -1237,6 +1508,15 @@ async function main() {
   let mergedPdfPages = 0;
   if (pagePdfPaths.length > 0) {
     const mergedDoc = await PDFDocument.create();
+    const sdeRaw = process.env.SOURCE_DATE_EPOCH;
+    const sdeStr = sdeRaw !== undefined && sdeRaw !== '' && /^\d+$/.test(String(sdeRaw).trim())
+      ? String(sdeRaw).trim()
+      : '1700000000';
+    const epochDate = new Date(Number(sdeStr) * 1000);
+    if (Number.isFinite(epochDate.getTime())) {
+      mergedDoc.setCreationDate(epochDate);
+      mergedDoc.setModificationDate(epochDate);
+    }
     for (const pdfPath of pagePdfPaths) {
       const srcBytes = fs.readFileSync(pdfPath);
       const srcDoc = await PDFDocument.load(srcBytes);
@@ -1244,7 +1524,7 @@ async function main() {
       mergedDoc.addPage(copied);
     }
     const outPdf = await mergedDoc.save();
-    fs.writeFileSync(path.join(outDir, 'book.tagged.pdf'), outPdf);
+    writeFileAtomic(path.join(outDir, 'book.tagged.pdf'), outPdf);
     mergedPdfBytes = outPdf.byteLength;
     mergedPdfPages = mergedDoc.getPageCount();
     if (mergedPdfPages !== manifestPages.length) {
@@ -1261,8 +1541,8 @@ async function main() {
     dir: staged.dir || firstChapterDir || 'ltr',
     engine: {
       binary: executablePath ? path.basename(executablePath) : 'playwright-chromium',
-      mode: 'mode2-single-engine-prepag',
-      format: 'png',
+      mode: slimMode ? 'mode2-slim-vector-pdf' : 'mode2-single-engine-prepag',
+      format: slimMode ? 'pdf' : 'png',
       chromiumArgs,
       fontPolicy: 'system+embedded',
       renderMs: elapsedMs,
@@ -1270,6 +1550,7 @@ async function main() {
       obfuscatedFontsDecoded: staged.obfuscatedFontsDecoded || 0,
     },
     pageCount: manifestPages.length,
+    pdfPageCount: mergedPdfPages,
     totalChars,
     artifacts: {
       pdf: 'book.tagged.pdf',
@@ -1281,10 +1562,10 @@ async function main() {
     pages: manifestPages,
   };
 
-  fs.writeFileSync(path.join(outDir, 'book-manifest.json'), JSON.stringify(manifest, null, 2));
-  fs.writeFileSync(path.join(outDir, 'page-map.json'), JSON.stringify({ pages: pageMap }, null, 2));
+  writeFileAtomic(path.join(outDir, 'book-manifest.json'), JSON.stringify(manifest, null, 2));
+  writeFileAtomic(path.join(outDir, 'page-map.json'), JSON.stringify({ pages: pageMap }, null, 2));
   // Server-only search index (intentionally NOT referenced in client book-manifest.json)
-  fs.writeFileSync(
+  writeFileAtomic(
     path.join(outDir, 'search-index.json'),
     JSON.stringify({ schemaVersion: 1, pages: searchIndexPages }),
   );

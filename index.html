@@ -461,9 +461,8 @@
         <option value="./samples/chapter2.xhtml">Chapter 2</option>
       </select>
       <select id="backend-select" aria-label="Rendering backend">
-        <option value="blitz">Blitz (WASM Canvas)</option>
-        <option value="dom">Host DOM (Plan D)</option>
         <option value="exact">Exact / Pre-Paginated (Mode 2)</option>
+        <option value="dom">Host DOM (Plan D)</option>
       </select>
       <button type="button" id="file-btn" class="outline">Open File</button>
       <input id="file-input" type="file" accept=".html,.xhtml,.htm,.xml,.epub" />
@@ -572,7 +571,7 @@
 
     const urlParams = new URLSearchParams(window.location.search);
     const backendParam = (urlParams.get('backend') || '').toLowerCase();
-    const backend = backendParam === 'dom' ? 'dom' : (backendParam === 'exact' ? 'exact' : 'blitz');
+    const backend = backendParam === 'dom' ? 'dom' : 'exact';
     backendSelect.value = backend;
     if (backend === 'dom' || backend === 'exact') {
       canvas.style.display = 'none';
@@ -605,12 +604,9 @@
         canvas.style.height = `${scaledH}px`;
       }
 
-      const engineLabel =
-        backend === 'dom'
-          ? 'Host DOM + epub-core WASM'
-          : (backend === 'exact'
-            ? 'Mode 2 Exact (Pre-Paginated + perfect-freehand + PDF.js)'
-            : 'Blitz + Vello CPU');
+      const engineLabel = backend === 'dom'
+        ? 'Host DOM + epub-core WASM'
+        : 'Mode 2 Exact (Pre-Paginated + perfect-freehand + PDF.js)';
       statusInfo.textContent =
         `${m.title || 'Untitled'} • ${m.renderWidth}×${m.renderHeight} px • ` +
         `Doc height ${Math.round(m.documentHeight)} px • ${engineLabel}`;

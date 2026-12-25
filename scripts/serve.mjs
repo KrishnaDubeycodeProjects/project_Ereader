@@ -18,27 +18,85 @@ const MIME_TYPES = {
   '.json': 'application/json; charset=utf-8',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.pdf': 'application/pdf',
   '.ttf': 'font/ttf',
+  '.woff': 'font/woff',
   '.woff2': 'font/woff2',
 };
 
-const server = http.createServer((req, res) => {
-  const reqPath = decodeURIComponent((req.url || '/').split('?')[0]);
-  const relPath = reqPath === '/' ? 'host.html' : reqPath.replace(/^\/+/, '');
-  const fullPath = path.resolve(ROOT_DIR, relPath);
+function isInsideDir(baseDir, candidate) {
+  const rel = path.relative(baseDir, candidate);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
 
-  if (!fullPath.startsWith(ROOT_DIR) || !fs.existsSync(fullPath) || fs.statSync(fullPath).isDirectory()) {
-    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Not found');
+function sendNotFound(res) {
+  res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'X-Content-Type-Options': 'nosniff' });
+  res.end('Not found');
+}
+
+function isForbiddenRelPath(relPosix) {
+  if (!relPosix || relPosix.includes('\0') || relPosix.includes('\\')) return true;
+  const parts = relPosix.split('/');
+  if (parts.some((seg) => !seg || seg === '.' || seg === '..' || seg.startsWith('.'))) return true;
+  const lower = relPosix.toLowerCase();
+  if (lower === 'mode2-poc/data' || lower.startsWith('mode2-poc/data/')) return true;
+  if (lower.startsWith('mode2-poc/artifacts/') && parts.some((seg) => seg.toLowerCase() === 'private')) return true;
+  return false;
+}
+
+const server = http.createServer((req, res) => {
+  let reqPath;
+  try {
+    reqPath = decodeURIComponent((req.url || '/').split('?')[0]);
+  } catch {
+    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8', 'X-Content-Type-Options': 'nosniff' });
+    res.end('Bad request');
     return;
   }
 
-  const ext = path.extname(fullPath).toLowerCase();
+  if (reqPath.includes('\0') || reqPath.includes('\\')) {
+    sendNotFound(res);
+    return;
+  }
+
+  const rawRel = reqPath === '/' ? 'host.html' : reqPath.replace(/^\/+/, '');
+  const relPosix = path.posix.normalize(rawRel);
+  if (relPosix.startsWith('/') || isForbiddenRelPath(relPosix)) {
+    sendNotFound(res);
+    return;
+  }
+
+  const fullPath = path.resolve(ROOT_DIR, relPosix);
+  if (!isInsideDir(ROOT_DIR, fullPath) || !fs.existsSync(fullPath)) {
+    sendNotFound(res);
+    return;
+  }
+
+  let realRoot;
+  let realPath;
+  try {
+    realRoot = fs.realpathSync(ROOT_DIR);
+    realPath = fs.realpathSync(fullPath);
+  } catch {
+    sendNotFound(res);
+    return;
+  }
+
+  const realRelPosix = path.relative(realRoot, realPath).split(path.sep).join('/');
+  if (!isInsideDir(realRoot, realPath) || isForbiddenRelPath(realRelPosix) || fs.statSync(realPath).isDirectory()) {
+    sendNotFound(res);
+    return;
+  }
+
+  const ext = path.extname(realPath).toLowerCase();
   res.writeHead(200, {
     'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
     'Cache-Control': 'no-cache',
+    'X-Content-Type-Options': 'nosniff',
   });
-  fs.createReadStream(fullPath).pipe(res);
+  fs.createReadStream(realPath).pipe(res);
 });
 
 server.on('error', (err) => {

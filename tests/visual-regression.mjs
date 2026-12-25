@@ -41,12 +41,39 @@ async function loadPlaywright() {
 }
 
 function startStaticServer(rootDir) {
+  const realRoot = fs.realpathSync(rootDir);
   const server = http.createServer((req, res) => {
-    const reqPath = (req.url || '/').split('?')[0];
+    let reqPath = '/';
+    try {
+      reqPath = decodeURIComponent((req.url || '/').split('?')[0]);
+    } catch {
+      res.writeHead(400);
+      res.end('Bad request');
+      return;
+    }
+    if (reqPath.includes('\0')) {
+      res.writeHead(400);
+      res.end('Bad request');
+      return;
+    }
     const relPath = reqPath === '/' ? 'host.html' : reqPath.replace(/^\/+/, '');
-    const fullPath = path.resolve(rootDir, relPath);
-
-    if (!fullPath.startsWith(rootDir) || !fs.existsSync(fullPath) || fs.statSync(fullPath).isDirectory()) {
+    const candidate = path.resolve(realRoot, relPath);
+    const relCheck = path.relative(realRoot, candidate);
+    if (relCheck.startsWith('..') || path.isAbsolute(relCheck) || !fs.existsSync(candidate)) {
+      res.writeHead(404);
+      res.end('Not found');
+      return;
+    }
+    let fullPath;
+    try {
+      fullPath = fs.realpathSync(candidate);
+    } catch {
+      res.writeHead(404);
+      res.end('Not found');
+      return;
+    }
+    const realRel = path.relative(realRoot, fullPath);
+    if (realRel.startsWith('..') || path.isAbsolute(realRel) || fs.statSync(fullPath).isDirectory()) {
       res.writeHead(404);
       res.end('Not found');
       return;

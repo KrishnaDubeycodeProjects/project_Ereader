@@ -1,0 +1,118 @@
+name: Mode 2 E-Reader CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  SOURCE_DATE_EPOCH: "1700000000"
+  GATEWAY_SECRET: "ci-ephemeral-not-for-prod-0123456789abcdef"
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            plan-d/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('plan-d/**/Cargo.lock', 'plan-d/**/Cargo.toml') }}
+
+      - name: Install root and worker dependencies
+        run: |
+          npm ci
+          npm --prefix mode2-poc ci
+
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium firefox webkit
+
+      - name: JavaScript syntax checks
+        run: |
+          for f in \
+            mode2-poc/gateway/server.mjs \
+            mode2-poc/worker/render-book.mjs \
+            scripts/*.mjs \
+            sdk/*.js \
+            sdk/backends/*.js \
+            tests/*.mjs; do
+            echo "Checking $f"
+            node --check "$f"
+          done
+
+      - name: Redacted secret-pattern check
+        run: |
+          node --input-type=module - <<'NODE'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          const patterns = [
+            { name: 'aws_access_key', re: /AKIA[0-9A-Z]{16}/ },
+            { name: 'github_token', re: /gh[pousr]_[A-Za-z0-9_]{36,}/ },
+            { name: 'private_key_block', re: /-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----/ },
+            { name: 'slack_token', re: /xox[baprs]-[0-9A-Za-z-]{10,}/ },
+          ];
+          const skipDirs = new Set(['.git', 'node_modules', 'target', 'artifacts', 'corpus', 'data', 'dist']);
+          const exts = new Set(['.js', '.mjs', '.cjs', '.ts', '.rs', '.json', '.yml', '.yaml', '.toml', '.md', '.html', '.sh']);
+          const hits = [];
+          function walk(dir) {
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+              if (skipDirs.has(entry.name)) continue;
+              const full = path.join(dir, entry.name);
+              if (entry.isDirectory()) walk(full);
+              else if (exts.has(path.extname(entry.name).toLowerCase())) {
+                const text = fs.readFileSync(full, 'utf8');
+                for (const p of patterns) {
+                  if (p.re.test(text)) hits.push({ file: path.relative('.', full), rule: p.name });
+                }
+              }
+            }
+          }
+          walk('.');
+          if (hits.length > 0) {
+            console.error('Potential secret patterns detected (values redacted):', JSON.stringify(hits, null, 2));
+            process.exit(1);
+          }
+          console.log('Secret-pattern scan passed (0 matches).');
+          NODE
+
+      - name: Rust unit tests (epub-core)
+        run: cargo test --manifest-path plan-d/crates/epub-core/Cargo.toml
+
+      - name: Mode 2 gateway & browser suite (Chromium)
+        run: node tests/final-mode2-suite.mjs --browser=chromium
+
+      - name: Cross-browser visual, overlay & scroll parity suite
+        run: node tests/mode2-visual-parity.mjs
+
+      - name: Unified system & drawing parity tests
+        run: |
+          node mode2-poc/gateway/server.mjs &
+          GW_PID=$!
+          trap 'kill $GW_PID 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:4173/api/system/status >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.5
+          done
+          npm test

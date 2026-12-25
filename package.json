@@ -5,11 +5,9 @@
   "type": "module",
   "scripts": {
     "start": "node scripts/start-unified.mjs",
-    "build": "wasm-pack build --target web --release",
     "build:dom": "wasm-pack build plan-d/crates/engine-dom --target web --release --out-dir ../../../pkg/dom",
-    "pack": "node scripts/pack-portable.mjs",
     "serve": "node scripts/serve.mjs",
-    "test": "node tests/visual-regression.mjs",
+    "test": "node tests/verify-unified-system.mjs && node tests/verify-drawing-parity.mjs",
     "test:dom": "node tests/plan-d-verify.mjs",
     "test:mode2": "node tests/final-mode2-suite.mjs --browser=chromium",
     "test:drawing": "node tests/verify-drawing-parity.mjs",

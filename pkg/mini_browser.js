@@ -1,1 +1,0 @@
-import init, { render_page } from './pkg/pro.js';

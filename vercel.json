@@ -1,7 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "installCommand": "echo Skipping devDependencies install for prebuilt WASM",
-  "buildCommand": "node scripts/pack-portable.mjs",
+  "buildCommand": "echo Static Mode 2 viewer — run gateway via npm start",
   "outputDirectory": ".",
   "rewrites": [
     { "source": "/", "destination": "/host.html" }

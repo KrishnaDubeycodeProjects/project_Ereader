@@ -1,6 +1,11 @@
 # Production Multi-Stage Linux Worker for Mode 2 Server-Side Pre-Pagination
-# CI Note: Pin base images by @sha256 digest and pass --build-arg CFT_SHA256=<digest>
-# before production rollout.
+# CI Supply-Chain Pinning:
+#   Before production rollout, replace each FROM tag below with its immutable @sha256 digest:
+#     FROM rust:bookworm@sha256:<digest> AS rust-builder
+#     FROM node:22-bookworm-slim@sha256:<digest> AS node-builder
+#     FROM debian:bookworm-slim@sha256:<digest> AS runtime
+#   and pass --build-arg CFT_SHA256=<chrome-headless-shell-zip-sha256>.
+#   (CFT_SHA256 is required by default; ALLOW_UNVERIFIED_CFT=1 is strictly for local dev.)
 
 # Stage 1: Build pure-Rust prepag-cli binary
 FROM rust:bookworm AS rust-builder
@@ -21,6 +26,7 @@ FROM debian:bookworm-slim AS runtime
 
 ARG CFT_VERSION=159.0.8154.112
 ARG CFT_SHA256=""
+ARG ALLOW_UNVERIFIED_CFT=0
 ENV LANG=C.UTF-8 LC_ALL=C.UTF-8 TZ=UTC NODE_ENV=production
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -32,8 +38,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && fc-cache -fv \
     && rm -rf /var/lib/apt/lists/*
 
-# Install pinned chrome-headless-shell (verify SHA-256 checksum when CFT_SHA256 is set)
-RUN curl -fsSL "https://storage.googleapis.com/chrome-for-testing-public/${CFT_VERSION}/linux64/chrome-headless-shell-linux64.zip" -o /tmp/chs.zip \
+# Install pinned chrome-headless-shell (CFT_SHA256 required unless ALLOW_UNVERIFIED_CFT=1)
+RUN if [ -z "${CFT_SHA256}" ] && [ "${ALLOW_UNVERIFIED_CFT}" != "1" ]; then \
+      echo "ERROR: CFT_SHA256 build arg is required (or set ALLOW_UNVERIFIED_CFT=1 for dev)" >&2; \
+      exit 1; \
+    fi \
+    && curl -fsSL "https://storage.googleapis.com/chrome-for-testing-public/${CFT_VERSION}/linux64/chrome-headless-shell-linux64.zip" -o /tmp/chs.zip \
     && if [ -n "${CFT_SHA256}" ]; then echo "${CFT_SHA256}  /tmp/chs.zip" | sha256sum -c -; fi \
     && unzip -q /tmp/chs.zip -d /opt \
     && rm /tmp/chs.zip \
@@ -54,6 +64,9 @@ RUN useradd -ms /bin/sh prepag \
 
 USER prepag
 WORKDIR /var/lib/prepag
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD ["sh", "-c", "node -v >/dev/null && test -x /usr/local/bin/prepag-cli && test -r /opt/prepag/mode2-poc/worker/render-book.mjs"]
 
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["prepag-cli", "--help"]

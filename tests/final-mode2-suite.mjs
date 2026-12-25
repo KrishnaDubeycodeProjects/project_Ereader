@@ -150,11 +150,25 @@ try {
     return `arabic=${arWords} words (${ar.pageCount}p rtl), hebrew=${heWords} words (${he.pageCount}p rtl)`;
   });
 
-  await test('SHP-01/02/03 lossless PNG, text.json v2, no fullText, intact clusters', async () => {
+  await test('SHP-01/02/03 slim-PDF/lossless PNG, text.json v2, no fullText, intact clusters', async () => {
     const cw = JSON.parse(fs.readFileSync(path.join(ART, 'complex-workbook/book-manifest.json'), 'utf8'));
     const p1 = cw.pages[0];
-    const pngBuf = fs.readFileSync(path.join(ART, 'complex-workbook', p1.tile2x || p1.webp2x));
-    assert.equal(pngBuf[0], 0x89); assert.equal(pngBuf[1], 0x50); assert.equal(pngBuf[2], 0x4e); assert.equal(pngBuf[3], 0x47);
+    let assetLabel = '';
+    if (p1.tileFormat === 'pdf' || (p1.pagePdf && !p1.tile2x && !p1.webp2x)) {
+      const pdfRel = p1.pagePdf || p1.chapterPdf;
+      assert.ok(pdfRel, 'slim-PDF manifest must emit pagePdf');
+      const pdfBuf = fs.readFileSync(path.join(ART, 'complex-workbook', pdfRel));
+      assert.equal(pdfBuf.subarray(0, 5).toString('ascii'), '%PDF-', 'pagePdf must start with %PDF-');
+      if (p1.bytesPdf != null) assert.equal(pdfBuf.length, p1.bytesPdf, 'bytesPdf must match file size');
+      if (p1.sha256Pdf) {
+        assert.equal(crypto.createHash('sha256').update(pdfBuf).digest('hex'), p1.sha256Pdf, 'sha256Pdf mismatch');
+      }
+      assetLabel = `PDF ${Math.round(pdfBuf.length / 1024)}KB`;
+    } else {
+      const pngBuf = fs.readFileSync(path.join(ART, 'complex-workbook', p1.tile2x || p1.webp2x));
+      assert.equal(pngBuf[0], 0x89); assert.equal(pngBuf[1], 0x50); assert.equal(pngBuf[2], 0x4e); assert.equal(pngBuf[3], 0x47);
+      assetLabel = 'PNG magic OK';
+    }
     const t1 = JSON.parse(fs.readFileSync(path.join(ART, 'complex-workbook', p1.text), 'utf8'));
     assert.equal(t1.schemaVersion, '2.0');
     assert.ok(!('fullText' in t1), 'fullText must NOT be in client text.json');
@@ -165,7 +179,7 @@ try {
     assert.equal(emojiWord.clusters.length, 1, 'emoji ZWJ kept as 1 intact grapheme cluster');
     const devWord = t1.words.find((w) => w.t.includes('पृष्ठों'));
     assert.ok(devWord && devWord.clusters.length >= 2, 'Devanagari clusters present');
-    return `PNG magic OK, v2, no fullText, emoji=1 cluster, devClusters=${devWord.clusters.length}`;
+    return `${assetLabel}, v2, no fullText, emoji=1 cluster, devClusters=${devWord.clusters.length}`;
   });
 
   // === 4. SEARCH, PROGRESS, ANNOTATIONS, CONFLICT SYNC, DICT, FLASHCARDS, FORMS, EXPORT, PLAYLISTS ===
@@ -216,9 +230,23 @@ try {
     return `progress=p2, conflict409 kept both (${sync.annotations.length} records)`;
   });
 
-  await test('SHP-04 lossless 3x/4x PNG tiers for razor-sharp zoom', async () => {
+  await test('SHP-04 slim-PDF vector tier or lossless 3x/4x PNG tiers for razor-sharp zoom', async () => {
     const cw = JSON.parse(fs.readFileSync(path.join(ART, 'complex-workbook/book-manifest.json'), 'utf8'));
     const p1 = cw.pages[0];
+    if (p1.tileFormat === 'pdf' || (p1.pagePdf && !p1.tile3x && !p1.tile4x)) {
+      const m = await (await api('/api/books/complex-workbook/manifest')).json();
+      const mp1 = m.pages[0];
+      assert.ok(mp1.pagePdfUrl, 'slim-PDF manifest must emit signed pagePdfUrl');
+      const r = await api(mp1.pagePdfUrl);
+      assert.equal(r.status, 200, `pagePdfUrl expected 200, got ${r.status}`);
+      const pdfBuf = Buffer.from(await r.arrayBuffer());
+      assert.equal(pdfBuf.subarray(0, 5).toString('ascii'), '%PDF-', 'signed pagePdf must start with %PDF-');
+      if (mp1.bytesPdf != null) assert.equal(pdfBuf.length, mp1.bytesPdf, 'bytesPdf mismatch');
+      if (mp1.sha256Pdf) {
+        assert.equal(crypto.createHash('sha256').update(pdfBuf).digest('hex'), mp1.sha256Pdf, 'sha256Pdf mismatch');
+      }
+      return `vector pagePdf=${Math.round(pdfBuf.length / 1024)}KB`;
+    }
     assert.ok(p1.tile3x && p1.tile4x, 'manifest must emit tile3x and tile4x');
     const b3 = fs.readFileSync(path.join(ART, 'complex-workbook', p1.tile3x));
     const b4 = fs.readFileSync(path.join(ART, 'complex-workbook', p1.tile4x));
@@ -408,16 +436,65 @@ try {
       return `hlRects=${hlCount}, custom bar OK`;
     });
 
-    await test(`LAY-03 [${engineName}] real Scroll mode toggles & updates metrics`, async () => {
+    await test(`LAY-03 [${engineName}] real Scroll mode toggles & renders visible content`, async () => {
       await page.click('#mode-btn');
-      await page.waitForTimeout(300);
-      const lbl = await page.textContent('#mode-btn');
-      const slots = await page.locator('.exact-page-slot').count();
-      assert.equal(lbl?.trim(), 'Scroll');
-      assert.ok(slots >= 2, `expected scroll slots >= 2, got ${slots}`);
+      await page.waitForFunction(() => document.querySelectorAll('.exact-page-slot').length >= 2, { timeout: 10000 });
+      await page.waitForFunction(() => {
+        const slot = document.querySelector('.exact-page-slot');
+        if (!slot) return false;
+        const img = slot.querySelector('img');
+        const hasImg = Boolean(img && getComputedStyle(img).display !== 'none' && img.complete && img.naturalWidth > 0);
+        const canvas = slot.querySelector('canvas');
+        const hasCanvas = Boolean(canvas && getComputedStyle(canvas).display !== 'none' && canvas.width > 0 && canvas.height > 0);
+        return hasImg || hasCanvas;
+      }, { timeout: 15000 });
+      const info = await page.evaluate(() => {
+        const lbl = document.querySelector('#mode-btn')?.textContent?.trim() || '';
+        const slots = Array.from(document.querySelectorAll('.exact-page-slot'));
+        const first = slots[0];
+        const img = first?.querySelector('img');
+        const canvas = first?.querySelector('canvas');
+        const hasImg = Boolean(img && getComputedStyle(img).display !== 'none' && img.complete && img.naturalWidth > 0);
+        const hasCanvas = Boolean(canvas && getComputedStyle(canvas).display !== 'none' && canvas.width > 0 && canvas.height > 0);
+        let canvasNonBlank = false;
+        if (hasCanvas) {
+          const ctx = canvas.getContext('2d');
+          const d = ctx.getImageData(0, 0, Math.min(64, canvas.width), Math.min(64, canvas.height)).data;
+          let sum = 0;
+          for (let i = 0; i < d.length; i += 4) sum += d[i] + d[i + 1] + d[i + 2] + d[i + 3];
+          // Check pixel variance too (not all transparent or single flat color)
+          const r0 = d[0], g0 = d[1], b0 = d[2], a0 = d[3];
+          for (let i = 4; i < d.length; i += 4) {
+            if (d[i] !== r0 || d[i + 1] !== g0 || d[i + 2] !== b0 || d[i + 3] !== a0) {
+              canvasNonBlank = sum > 0;
+              break;
+            }
+          }
+          if (!canvasNonBlank && canvas.width > 64 && canvas.height > 64) {
+            const full = ctx.getImageData(0, 0, canvas.width, Math.min(200, canvas.height)).data;
+            for (let i = 4; i < full.length; i += 16) {
+              if (full[i] !== r0 || full[i + 1] !== g0 || full[i + 2] !== b0 || full[i + 3] !== a0) {
+                canvasNonBlank = true;
+                break;
+              }
+            }
+          }
+        }
+        return {
+          lbl,
+          slotCount: slots.length,
+          hasImg,
+          hasCanvas,
+          canvasNonBlank,
+          backingW: hasImg ? img.naturalWidth : (hasCanvas ? canvas.width : 0),
+        };
+      });
+      assert.equal(info.lbl, 'Scroll');
+      assert.ok(info.slotCount >= 2, `expected scroll slots >= 2, got ${info.slotCount}`);
+      assert.ok(info.hasImg || (info.hasCanvas && info.canvasNonBlank), `Scroll slot 0 has no visible rendered content: ${JSON.stringify(info)}`);
       await page.click('#mode-btn');
       await page.waitForTimeout(200);
-      return `mode=${lbl}, scrollSlots=${slots}`;
+      return `mode=${info.lbl}, scrollSlots=${info.slotCount}, render=${info.hasImg ? 'img' : 'canvas'}, backingW=${info.backingW}`;
     });
 
     await test(`EXP-01/02 [${engineName}] rapid page turns + 403 retry resilience`, async () => {

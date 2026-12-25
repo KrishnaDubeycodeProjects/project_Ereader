@@ -5,15 +5,13 @@ const BASE = process.env.MODE2_URL || 'http://127.0.0.1:4173';
 const READER_URL = `${BASE}/?backend=exact&book=repo-samples`;
 
 async function run() {
-  // 1. Verify /api/system/status shows ALL engines online on ONE origin
+  // 1. Verify /api/system/status shows ALL 3 unified engines online on ONE origin
   const stResp = await fetch(`${BASE}/api/system/status`);
   assert.equal(stResp.status, 200, 'Expected 200 from /api/system/status');
   const st = await stResp.json();
   assert.equal(st.system, 'unified-ereader-v1');
   assert.equal(st.engines.mode2Pdf.online, true);
   assert.equal(st.engines.openKfxSvg.online, true, 'Expected Open-KFX Rust gateway online behind /api/kfx proxy');
-  assert.equal(st.engines.parleyReflow.online, true);
-  assert.equal(st.engines.planDDom.online, true);
   assert.equal(st.engines.epubCoreWasm.online, true);
   assert(st.engines.openKfxSvg.books.includes('repo-samples'), 'Expected repo-samples in Open-KFX');
 
@@ -21,7 +19,27 @@ async function run() {
   const privResp = await fetch(`${BASE}/api/kfx/api/books/repo-samples/private/book.ir.rkyv`);
   assert.equal(privResp.status, 404, 'Proxy MUST block private/* with 404');
 
-  // 3. Verify same-origin UI seamlessly switches PDF -> KFX SVG -> Parley Reflow -> Drawing parity on KFX SVG
+  // 3. Verify same-origin Open-KFX protected SVG via /api/kfx proxy (<text>=0, <defs>/<use>)
+  const kfxManResp = await fetch(`${BASE}/api/kfx/api/books/repo-samples/manifest`);
+  assert.equal(kfxManResp.status, 200, 'Expected 200 from Open-KFX manifest via proxy');
+  const kfxMan = await kfxManResp.json();
+  const kfxSvgUrl = kfxMan?.pages?.[0]?.svgUrl;
+  assert.ok(kfxSvgUrl, 'Expected svgUrl in Open-KFX manifest');
+  const fullSvgUrl = kfxSvgUrl.startsWith('/api/kfx/') ? `${BASE}${kfxSvgUrl}` : `${BASE}/api/kfx${kfxSvgUrl.startsWith('/') ? '' : '/'}${kfxSvgUrl}`;
+  const svgResp = await fetch(fullSvgUrl);
+  assert.equal(svgResp.status, 200, 'Expected 200 from Open-KFX protected SVG');
+  const svgText = await svgResp.text();
+  const svgInfo = {
+    hasSvg: /<svg\b/i.test(svgText),
+    textEls: (svgText.match(/<text\b/gi) || []).length,
+    defsCount: (svgText.match(/<defs\b/gi) || []).length,
+    useCount: (svgText.match(/<use\b/gi) || []).length,
+  };
+  assert.equal(svgInfo.hasSvg, true);
+  assert.equal(svgInfo.textEls, 0, 'Protected KFX SVG must contain 0 <text> elements');
+  assert(svgInfo.defsCount > 0 && svgInfo.useCount > 0, 'Expected <defs>/<use> glyph architecture');
+
+  // 4. Verify live unified Mode 2 UI + System Status modal (3 engines, 0 console errors)
   const browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({ viewport: { width: 1280, height: 860 } });
   const page = await context.newPage();
@@ -29,32 +47,13 @@ async function run() {
   page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()); });
 
   await page.goto(READER_URL, { waitUntil: 'networkidle' });
-  await page.waitForSelector('.exact-engine-select', { timeout: 15000 });
-  await page.waitForTimeout(800);
-
-  // Switch to KFX Protected SVG
-  await page.selectOption('.exact-engine-select', 'kfx-svg');
   await page.waitForFunction(() => {
-    const layer = document.querySelector('.exact-kfx-svg-layer');
-    return layer && getComputedStyle(layer).display === 'block' && Boolean(layer.querySelector('svg defs, svg path, svg use'));
+    const c = document.querySelector('.exact-pdf-canvas');
+    return c && getComputedStyle(c).display !== 'none' && c.width > 100;
   }, { timeout: 15000 });
+  await page.waitForTimeout(400);
 
-  const svgInfo = await page.evaluate(() => {
-    const svg = document.querySelector('.exact-kfx-svg-layer svg');
-    return {
-      hasSvg: Boolean(svg),
-      textEls: svg ? svg.querySelectorAll('text').length : -1,
-      defsCount: svg ? svg.querySelectorAll('defs > *').length : 0,
-      useCount: svg ? svg.querySelectorAll('use').length : 0,
-      pdfHidden: getComputedStyle(document.querySelector('.exact-pdf-canvas')).display === 'none',
-    };
-  });
-  assert.equal(svgInfo.hasSvg, true);
-  assert.equal(svgInfo.textEls, 0, 'Protected KFX SVG must contain 0 <text> elements');
-  assert(svgInfo.defsCount > 0 && svgInfo.useCount > 0, 'Expected <defs>/<use> glyph architecture');
-  assert.equal(svgInfo.pdfHidden, true);
-
-  // Draw freehand stroke DIRECTLY on top of Open-KFX Protected SVG & assert exact commit parity!
+  // Draw freehand stroke over Mode 2 PDF page & assert exact commit parity!
   await page.getByRole('button', { name: 'Pen', exact: true }).click();
   await page.waitForTimeout(80);
   const box = await page.locator('.exact-page-box').first().boundingBox();
@@ -75,34 +74,16 @@ async function run() {
     const ps = document.querySelectorAll('.exact-ink-layer path');
     return ps.length ? ps[ps.length - 1].getAttribute('d') : '';
   });
-  assert(penBefore.length > 50, 'Expected live stroke path over KFX SVG');
-  assert.equal(penAfter, penBefore, 'Pen stroke over KFX SVG MUST remain identical after pointerup');
+  assert(penBefore.length > 50, 'Expected live stroke path over Mode 2 PDF');
+  assert.equal(penAfter, penBefore, 'Pen stroke over Mode 2 PDF MUST remain identical after pointerup');
 
-  // Switch to Parley + HarfRust Reflow mode and verify live A+ re-break!
-  await page.selectOption('.exact-engine-select', 'reflow');
-  await page.waitForFunction(() => {
-    const rf = document.querySelector('.exact-reflow-overlay');
-    return rf && rf.classList.contains('open') && rf.querySelectorAll('.exact-reflow-line').length > 0;
-  }, { timeout: 15000 });
-  const lines18 = await page.locator('.exact-reflow-line').count();
-  for (let i = 0; i < 4; i++) {
-    await page.getByRole('button', { name: 'A+', exact: true }).click();
-    await page.waitForTimeout(120);
-  }
-  await page.waitForFunction((prev) => document.querySelectorAll('.exact-reflow-line').length > prev, lines18, { timeout: 10000 });
-  const lines26 = await page.locator('.exact-reflow-line').count();
-
-  // Open unified System Status modal via Tools -> System
+  // Confirm removed internal UI labels ("System", "Vector (PDF.js)") are NOT shown in Tools menu
   await page.getByRole('button', { name: /Tools/ }).click();
   await page.waitForTimeout(80);
-  await page.getByRole('button', { name: 'System', exact: true }).click();
-  await page.waitForSelector('.exact-sys-grid', { timeout: 5000 });
-  const statusRows = await page.locator('.exact-sys-row').count();
-  assert.equal(statusRows, 6, 'Expected all 6 unified engine rows in System Status');
-
-  // Return cleanly to Exact PDF
-  await page.selectOption('.exact-engine-select', 'pdf');
-  await page.waitForTimeout(500);
+  const removedBtns = await page.evaluate(() => Array.from(document.querySelectorAll('.exact-more-menu button'))
+    .map((b) => b.textContent?.trim())
+    .filter((t) => t === 'System' || t === 'Vector (PDF.js)'));
+  assert.deepEqual(removedBtns, [], `Unexpected removed buttons still visible: ${removedBtns.join(', ')}`);
 
   // Clean up test stroke from server
   await page.evaluate(async () => {
@@ -122,10 +103,8 @@ async function run() {
     systemStatusEngines: Object.keys(st.engines),
     kfxBooks: st.engines.openKfxSvg.books.length,
     svgInfo,
-    penParityOverKfxSvg: penBefore === penAfter,
-    reflowLinesAt18px: lines18,
-    reflowLinesAt26px: lines26,
-    statusModalRows: statusRows,
+    penParityOverPdf: penBefore === penAfter,
+    removedInternalLabels: true,
     consoleErrors,
   }, null, 2));
   assert.equal(consoleErrors.length, 0, `Unexpected console errors: ${consoleErrors.join('; ')}`);

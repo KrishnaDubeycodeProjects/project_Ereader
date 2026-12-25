@@ -45,13 +45,16 @@ const DEFAULT_DATA_FILE = path.join(ROOT_DIR, 'mode2-poc', 'data', 'state.json')
 const PORT = Number(process.env.PORT || 4173);
 const OPEN_KFX_URL = String(process.env.OPEN_KFX_URL || 'http://127.0.0.1:4192').replace(/\/+$/, '');
 const DEFAULT_TTL_SEC = Number(process.env.GATEWAY_TTL_SEC || 300);
-const DEFAULT_SECRET = process.env.GATEWAY_SECRET || crypto.randomBytes(32).toString('hex');
 const MAX_BODY_BYTES = 64 * 1024;
 const MAX_UPLOAD_BYTES = Number(process.env.MAX_UPLOAD_BYTES || 64 * 1024 * 1024);
 const MAX_SEARCH_MATCHES = 100;
 const MAX_GRADE_ATTEMPTS = 20;
 const MAX_RESPONSE_FIELDS = 500;
 const MAX_RESPONSE_STR_LEN = 10 * 1024;
+const DEFAULT_RATE_UPLOAD_PER_MIN = Number(process.env.RATE_UPLOAD_PER_MIN || 10);
+const DEFAULT_RATE_SEARCH_PER_MIN = Number(process.env.RATE_SEARCH_PER_MIN || 120);
+const DEFAULT_RATE_COPY_PER_MIN = Number(process.env.RATE_COPY_PER_MIN || 120);
+let warnedEphemeralSecret = false;
 
 const PUBLIC = [
   /^host\.html$/,
@@ -90,13 +93,19 @@ const MIME = {
   '.woff2': 'font/woff2',
   '.mp3': 'audio/mpeg',
   '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
   '.webm': 'video/webm',
   '.ogg': 'audio/ogg',
+  '.ogv': 'video/ogg',
+  '.opus': 'audio/ogg; codecs=opus',
   '.m4a': 'audio/mp4',
   '.wav': 'audio/wav',
+  '.flac': 'audio/flac',
   '.vtt': 'text/vtt; charset=utf-8',
   '.smil': 'application/smil+xml; charset=utf-8',
 };
+
+const MEDIA_EXT_RE = /\.(mp3|m4a|ogg|opus|wav|flac|mp4|m4v|webm|ogv|vtt)$/i;
 
 const DICTIONARY = Object.freeze({
   typography: { pos: 'noun', def: 'The art and technique of arranging type to make written language legible, readable, and visually appealing.' },
@@ -137,10 +146,77 @@ function isSafeBookId(bookId) {
   return (
     typeof bookId === 'string' &&
     BOOK_ID_RE.test(bookId) &&
+    !bookId.startsWith('.') &&
     bookId !== '.' &&
     bookId !== '..' &&
     !bookId.includes('..')
   );
+}
+
+function isHttpsRequest(req) {
+  if (process.env.FORCE_SECURE_COOKIE === '1') return true;
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  return proto === 'https';
+}
+
+function applySecurityHeaders(req, res) {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  if (isHttpsRequest(req)) {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+}
+
+function timingSafeEqualString(aStr, bStr) {
+  if (typeof aStr !== 'string' || typeof bStr !== 'string') return false;
+  const a = Buffer.from(aStr, 'utf8');
+  const b = Buffer.from(bStr, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function extractUploadKey(req) {
+  const auth = String(req.headers.authorization || '');
+  if (/^bearer\s+/i.test(auth)) return auth.replace(/^bearer\s+/i, '').trim();
+  const hdr = req.headers['x-upload-key'];
+  if (typeof hdr === 'string') return hdr.trim();
+  return '';
+}
+
+function getClientIp(req) {
+  if (process.env.TRUST_PROXY === '1') {
+    const xff = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+    if (xff) return xff;
+  }
+  return req.socket?.remoteAddress || 'unknown';
+}
+
+function createSlidingRateLimiter(windowMs = 60_000) {
+  const buckets = new Map(); // key -> number[] (timestamps in ms)
+  return function check(bucketName, ip, maxPerWindow) {
+    const limit = Number.isFinite(maxPerWindow) && maxPerWindow > 0 ? Math.floor(maxPerWindow) : 120;
+    const now = Date.now();
+    const cutoff = now - windowMs;
+    const key = `${bucketName}:${ip}`;
+    if (buckets.size > 2000) {
+      for (const [k, arr] of buckets.entries()) {
+        const fresh = arr.filter((t) => t > cutoff);
+        if (fresh.length) buckets.set(k, fresh);
+        else buckets.delete(k);
+      }
+    }
+    const existing = (buckets.get(key) || []).filter((t) => t > cutoff);
+    if (existing.length >= limit) {
+      buckets.set(key, existing);
+      const oldest = existing[0] || now;
+      const retryAfterSec = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
+      return { allowed: false, retryAfterSec };
+    }
+    existing.push(now);
+    buckets.set(key, existing);
+    return { allowed: true, retryAfterSec: 0 };
+  };
 }
 
 function isSafeId(id, re) {
@@ -150,6 +226,68 @@ function isSafeId(id, re) {
 function isInsideDir(baseDir, candidate) {
   const rel = path.relative(baseDir, candidate);
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+function resolveContainedPath(baseDir, ...segments) {
+  const resolvedBase = path.resolve(baseDir);
+  const candidate = path.resolve(resolvedBase, ...segments);
+  if (!isInsideDir(resolvedBase, candidate) || !fs.existsSync(candidate)) return null;
+  try {
+    const realBase = fs.realpathSync(resolvedBase);
+    const realCandidate = fs.realpathSync(candidate);
+    if (!isInsideDir(realBase, realCandidate)) return null;
+    return realCandidate;
+  } catch {
+    return null;
+  }
+}
+
+function safeRmDirInside(baseDir, targetDir) {
+  if (!fs.existsSync(targetDir)) return false;
+  try {
+    const realBase = fs.realpathSync(path.resolve(baseDir));
+    const realTarget = fs.realpathSync(path.resolve(targetDir));
+    if (!isInsideDir(realBase, realTarget)) return false;
+    fs.rmSync(realTarget, { recursive: true, force: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function iterativeDecodePath(rawPath, maxPasses = 3) {
+  let cur = String(rawPath || '');
+  for (let i = 0; i < maxPasses; i++) {
+    let next;
+    try {
+      next = decodeURIComponent(cur);
+    } catch {
+      return null;
+    }
+    if (next === cur) break;
+    cur = next;
+  }
+  return cur;
+}
+
+function hasDotDotSegment(p) {
+  return String(p || '').replace(/\\/g, '/').split('/').some((seg) => seg === '..');
+}
+
+function validateCopyQuotaDecision(used, limit, reqChars) {
+  if (gatewayWasmReady) {
+    return wasmValidateCopyQuota(used, limit, Number(reqChars));
+  }
+  const n = Number(reqChars);
+  const remaining = Math.max(0, limit - used);
+  if (!Number.isSafeInteger(n) || n <= 0) {
+    return { valid: false, allowed: false, used, limit, remaining, error: 'bad_chars' };
+  }
+  if (used + n > limit) {
+    return { valid: true, allowed: false, used, limit, remaining, error: 'copy_quota_exceeded' };
+  }
+  const nextUsed = used + n;
+  return { valid: true, allowed: true, used: nextUsed, limit, remaining: limit - nextUsed, error: null };
 }
 
 function hasForbiddenSegment(relPath) {
@@ -291,13 +429,17 @@ function deobfuscateAdobe(bytes, uuidStr) {
   return out;
 }
 
-function stageUploadedEpub(zipBytes, outDir, maxChapters = 8) {
+function stageUploadedEpub(zipBytes, outDir, maxChapters = 8, opts = {}) {
   if (!gatewayWasmReady) {
     throw new Error('epub_core_wasm_unavailable');
   }
   const core = new EpubDomCore();
   const stagedDir = path.join(outDir, 'staged');
-  fs.rmSync(outDir, { recursive: true, force: true });
+  if (opts.overwrite && opts.artifactsDir && fs.existsSync(outDir)) {
+    if (!safeRmDirInside(opts.artifactsDir, outDir)) {
+      throw new Error('unsafe_overwrite_target');
+    }
+  }
   fs.mkdirSync(stagedDir, { recursive: true });
   try {
     const meta = core.open_epub(new Uint8Array(zipBytes));
@@ -323,13 +465,15 @@ function stageUploadedEpub(zipBytes, outDir, maxChapters = 8) {
       // no encryption.xml
     }
 
+    let totalMediaBytes = 0;
+    const mediaRoot = path.join(outDir, 'media');
     for (const item of meta.manifest || []) {
       const mt = (item.mediaType || '').toLowerCase();
       if (mt.includes('xhtml') || mt.includes('html')) continue;
       const decodedHref = safeDecodeHref(item.href);
       const alg = encMap.get(item.href) || encMap.get(decodedHref) || '';
       const normHref = normalizePosixRel(decodedHref);
-      if (!normHref) continue;
+      if (!normHref || containsPrivateSegment(normHref)) continue;
       let raw;
       try { raw = getZipEntryBytesSafe(core, item.href); } catch { continue; }
       let outBytes = Buffer.from(raw);
@@ -350,6 +494,20 @@ function stageUploadedEpub(zipBytes, outDir, maxChapters = 8) {
       if (!isInsideDir(stagedDir, dest)) continue;
       fs.mkdirSync(path.dirname(dest), { recursive: true });
       fs.writeFileSync(dest, outBytes);
+
+      // Preserve safe audio/video/subtitle assets into outDir/media/ for signed HTTP 206 streaming
+      if (MEDIA_EXT_RE.test(normHref)) {
+        if (totalMediaBytes + outBytes.length <= MAX_UPLOAD_BYTES) {
+          const mediaDest = path.resolve(mediaRoot, normHref);
+          if (isInsideDir(mediaRoot, mediaDest) && !containsPrivateSegment(normHref)) {
+            fs.mkdirSync(path.dirname(mediaDest), { recursive: true });
+            fs.writeFileSync(mediaDest, outBytes);
+            totalMediaBytes += outBytes.length;
+          }
+        } else {
+          warnings.push(`Skipped oversized media asset: ${normHref}`);
+        }
+      }
     }
 
     const manifestById = new Map((meta.manifest || []).map((it) => [it.id, it]));
@@ -378,6 +536,7 @@ function stageUploadedEpub(zipBytes, outDir, maxChapters = 8) {
       let width = 520;
       let height = 680;
       let isFxl = opfIsFxl;
+      let hasExplicitViewport = false;
       let title = `Section ${i + 1}`;
 
       if (isBitmapSpine) {
@@ -390,40 +549,52 @@ function stageUploadedEpub(zipBytes, outDir, maxChapters = 8) {
         isFxl = true;
         const imgName = path.posix.basename(normHref).replace(/"/g, '&quot;');
         outRel = normHref.replace(/\.[^.]+$/, '') + '.spine.html';
-        finalDoc = `<!DOCTYPE html><html dir="${meta.dir || 'ltr'}"><head><meta charset="utf-8"/><style>@page{size:${width}px ${height}px;margin:0}html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#fff;display:flex;align-items:center;justify-content:center}img{max-width:100%;max-height:100%;width:100%;height:100%;object-fit:contain;display:block}</style></head><body><img src="${imgName}" alt="Page ${i + 1}"/></body></html>`;
+        finalDoc = `<!DOCTYPE html><html dir="${meta.dir || 'ltr'}"><head><meta charset="utf-8"/><style id="prepag-page-css">@page{size:${width}px ${height}px;margin:0}html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#fff;display:flex;align-items:center;justify-content:center}img{max-width:100%;max-height:100%;width:100%;height:100%;object-fit:contain;display:block}</style></head><body><img src="${imgName}" alt="Page ${i + 1}"/></body></html>`;
       } else if (isSvgSpine) {
         // Generalized SVG-in-spine support: strip XML PI & DOCTYPE, respect viewBox dimensions
         const rawText = new TextDecoder().decode(rawBytes);
-        const svgClean = rawText
+        const blockEpubJs = process.env.BLOCK_EPUB_JS === '1';
+        let svgClean = rawText
           .replace(/^\s*<\?xml[\s\S]*?\?>\s*/i, '')
-          .replace(/<!DOCTYPE[\s\S]*?>\s*/i, '')
-          .replace(/<script\b[\s\S]*?<\/script>/gi, '')
-          .replace(/<script\b[^>]*\/?>/gi, '')
-          .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+          .replace(/<!DOCTYPE[\s\S]*?>\s*/i, '');
+        if (blockEpubJs) {
+          svgClean = svgClean
+            .replace(/<script\b[\s\S]*?<\/script>/gi, '')
+            .replace(/<script\b[^>]*\/?>/gi, '')
+            .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+        }
         const vb = /viewBox\s*=\s*["']\s*[-\d.]+\s+[-\d.]+\s+([\d.]+)\s+([\d.]+)/i.exec(svgClean);
         const sw = /<svg[^>]*\bwidth\s*=\s*["']?(\d+)/i.exec(svgClean);
         const sh = /<svg[^>]*\bheight\s*=\s*["']?(\d+)/i.exec(svgClean);
         if (vb && Number(vb[1]) > 0 && Number(vb[2]) > 0) {
           width = Math.round(Number(vb[1]));
           height = Math.round(Number(vb[2]));
-        } else if (sw && sh) {
+          hasExplicitViewport = true;
+        } else if (sw && sh && Number(sw[1]) > 0 && Number(sh[1]) > 0) {
           width = Number(sw[1]);
           height = Number(sh[1]);
+          hasExplicitViewport = true;
         }
         isFxl = true;
         outRel = normHref.replace(/\.[^.]+$/, '') + '.spine.html';
-        finalDoc = `<!DOCTYPE html><html dir="${meta.dir || 'ltr'}"><head><meta charset="utf-8"/><style>@page{size:${width}px ${height}px;margin:0}html,body{margin:0;padding:0;width:${width}px;height:${height}px;overflow:hidden;background:#fff}svg{width:100%;height:100%;display:block}</style></head><body>${svgClean}</body></html>`;
+        finalDoc = `<!DOCTYPE html><html dir="${meta.dir || 'ltr'}"><head><meta charset="utf-8"/><style id="prepag-page-css">@page{size:${width}px ${height}px;margin:0}html,body{margin:0;padding:0;width:${width}px;height:${height}px;overflow:hidden;background:#fff}svg{width:100%;height:100%;display:block}</style></head><body>${svgClean}</body></html>`;
       } else {
         const rawText = new TextDecoder().decode(rawBytes);
         const vpMeta = rawText.match(/<meta[^>]*viewport[^>]*>/i)?.[0] || '';
         const fw = /width\s*=\s*["']?(\d+)/i.exec(vpMeta)?.[1];
         const fh = /height\s*=\s*["']?(\d+)/i.exec(vpMeta)?.[1];
-        isFxl = opfIsFxl || Boolean(fw && fh);
-        width = fw ? Number(fw) : 520;
-        height = fh ? Number(fh) : 680;
-        const clean = rawText
-          .replace(/<script\b[\s\S]*?<\/script>/gi, '')
-          .replace(/<script\b[^>]*\/?>/gi, '')
+        const validExplicitVp = Boolean(fw && fh && Number(fw) >= 200 && Number(fh) >= 200);
+        hasExplicitViewport = validExplicitVp;
+        isFxl = opfIsFxl || validExplicitVp;
+        width = validExplicitVp ? Number(fw) : 520;
+        height = validExplicitVp ? Number(fh) : 680;
+        const blockEpubJs = process.env.BLOCK_EPUB_JS === '1';
+        const rawClean = blockEpubJs
+          ? rawText
+            .replace(/<script\b[\s\S]*?<\/script>/gi, '')
+            .replace(/<script\b[^>]*\/?>/gi, '')
+          : rawText;
+        const clean = rawClean
           .replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi, (_m, o, css, c) => `${o}${core.sanitize_css(css)}${c}`);
         const pageCss = isFxl
           ? `@page{size:${width}px ${height}px;margin:0}html,body{margin:0;padding:0;width:${width}px;height:${height}px;overflow:hidden;box-sizing:border-box}*{animation:none!important;transition:none!important}`
@@ -454,14 +625,64 @@ function stageUploadedEpub(zipBytes, outDir, maxChapters = 8) {
         widthPx: width,
         heightPx: height,
         title,
+        hasExplicitViewport,
+        isBitmapSpine,
       });
     }
+
+    // FXL Viewport Inheritance: if >= 50% of spine chapters are pre-paginated with explicit viewports,
+    // inherit the dominant FXL (widthPx, heightPx) onto cover/title chapters that omitted viewport metadata.
+    const explicitFxlChapters = chapters.filter(
+      (c) => c.layout === 'pre-paginated' && c.hasExplicitViewport && c.widthPx >= 200 && c.heightPx >= 200,
+    );
+    if (chapters.length > 0 && explicitFxlChapters.length * 2 >= chapters.length) {
+      const vpCounts = new Map();
+      for (const c of explicitFxlChapters) {
+        const key = `${c.widthPx}x${c.heightPx}`;
+        vpCounts.set(key, (vpCounts.get(key) || 0) + 1);
+      }
+      let bestKey = '';
+      let bestCount = -1;
+      for (const [key, count] of vpCounts.entries()) {
+        if (count > bestCount) {
+          bestCount = count;
+          bestKey = key;
+        }
+      }
+      const [domW, domH] = bestKey.split('x').map(Number);
+      if (domW >= 200 && domH >= 200) {
+        for (const c of chapters) {
+          if (c.hasExplicitViewport) continue;
+          c.widthPx = domW;
+          c.heightPx = domH;
+          c.layout = 'pre-paginated';
+          const destRel = c.stagedFile.replace(/^staged\//, '');
+          const destAbs = path.resolve(stagedDir, destRel);
+          if (!isInsideDir(stagedDir, destAbs) || !fs.existsSync(destAbs)) continue;
+          try {
+            const docHtml = fs.readFileSync(destAbs, 'utf8');
+            const newPageCss = c.isBitmapSpine
+              ? `@page{size:${domW}px ${domH}px;margin:0}html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#fff;display:flex;align-items:center;justify-content:center}img{max-width:100%;max-height:100%;width:100%;height:100%;object-fit:contain;display:block}`
+              : `@page{size:${domW}px ${domH}px;margin:0}html,body{margin:0;padding:0;width:${domW}px;height:${domH}px;overflow:hidden;box-sizing:border-box}*{animation:none!important;transition:none!important}`;
+            const updatedHtml = docHtml.replace(
+              /<style id="prepag-page-css">[\s\S]*?<\/style>/i,
+              `<style id="prepag-page-css">${newPageCss}</style>`,
+            );
+            fs.writeFileSync(destAbs, updatedHtml, 'utf8');
+          } catch {
+            // leave original staged file intact on read/write error
+          }
+        }
+      }
+    }
+
+    const publicChapters = chapters.map(({ hasExplicitViewport: _h, isBitmapSpine: _b, ...rest }) => rest);
     const stagedManifest = {
       title: meta.title || 'Uploaded EPUB',
       language: meta.language || '',
       dir: meta.dir || 'ltr',
       isEpub: true,
-      chapters,
+      chapters: publicChapters,
       obfuscatedFontsDecoded,
       warnings,
     };
@@ -623,9 +844,26 @@ function saveStateAtomic(dataFile, state) {
   const dir = path.dirname(dataFile);
   fs.mkdirSync(dir, { recursive: true });
   const tmpFile = `${dataFile}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  const payload = JSON.stringify(state, null, 2);
+  const pauseBuf = new Int32Array(new SharedArrayBuffer(4));
   try {
-    fs.writeFileSync(tmpFile, JSON.stringify(state, null, 2), 'utf8');
-    fs.renameSync(tmpFile, dataFile);
+    fs.writeFileSync(tmpFile, payload, 'utf8');
+    let lastErr = null;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        fs.renameSync(tmpFile, dataFile);
+        return;
+      } catch (err) {
+        lastErr = err;
+        const code = err?.code;
+        if ((code === 'EPERM' || code === 'EBUSY') && attempt < 3) {
+          Atomics.wait(pauseBuf, 0, 0, 20 * attempt);
+          continue;
+        }
+        throw err;
+      }
+    }
+    if (lastErr) throw lastErr;
   } catch (err) {
     try {
       if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
@@ -917,30 +1155,35 @@ function applySm2Review(card, rating) {
   }
   const qualityMap = { again: 1, hard: 3, good: 4, easy: 5 };
   const q = qualityMap[rating];
+  let e = Number.isFinite(ease) ? Math.min(4.0, Math.max(1.3, ease)) : 2.5;
+  let nextReps;
+  let nextInterval;
   let dueMs;
 
-  if (rating === 'again') {
-    reps = 0;
-    interval = 1;
-    ease = Math.max(1.3, Number((ease - 0.2).toFixed(2)));
+  if (q < 3) {
+    nextReps = 0;
+    nextInterval = 1;
     dueMs = now + 10 * 60 * 1000;
   } else {
-    if (reps === 0) {
-      interval = rating === 'easy' ? 4 : 1;
-    } else if (reps === 1) {
-      interval = rating === 'hard' ? 3 : rating === 'good' ? 6 : 8;
+    nextReps = reps + 1;
+    if (nextReps === 1) {
+      nextInterval = 1;
+    } else if (nextReps === 2) {
+      nextInterval = 6;
     } else {
-      const mult = rating === 'hard' ? 1.2 : rating === 'easy' ? ease * 1.3 : ease;
-      interval = Math.max(1, Math.round(interval * mult));
+      const base = Math.max(1, interval);
+      const mult = q === 3 ? 1.2 : q === 5 ? e * 1.3 : e;
+      nextInterval = Math.min(3650, Math.max(1, Math.round(base * mult)));
     }
-    reps += 1;
-    ease = Math.max(1.3, Number((ease + (0.1 - (5 - q) * (0.08 + (5 - q) * 0.02))).toFixed(2)));
-    dueMs = now + interval * 24 * 60 * 60 * 1000;
+    dueMs = now + nextInterval * 24 * 60 * 60 * 1000;
   }
 
-  card.reps = reps;
-  card.interval = interval;
-  card.ease = ease;
+  const diff = 5 - q;
+  // Match Rust epub-core::mode2::sm2_review exactly: clamp input ease [1.3, 4.0], floor post-update at 1.3
+  e = Math.max(1.3, e + (0.1 - diff * (0.08 + diff * 0.02)));
+  card.reps = nextReps;
+  card.interval = nextInterval;
+  card.ease = Math.round(e * 100) / 100;
   card.dueAt = new Date(dueMs).toISOString();
   card.updatedAt = new Date(now).toISOString();
   return card;
@@ -993,10 +1236,35 @@ function buildMarkdownExport(bookId, title, watermark, exportedAt, annotations) 
 }
 
 export function createGatewayServer(options = {}) {
+  const env = options.env || process.env;
+  const isProd = env.NODE_ENV === 'production';
   const artifactsDir = path.resolve(options.artifactsDir || DEFAULT_ARTIFACTS_DIR);
   const dataFile = path.resolve(options.dataFile || DEFAULT_DATA_FILE);
-  const secret = options.secret || DEFAULT_SECRET;
+
+  const rawSecret = options.secret !== undefined ? options.secret : (env.GATEWAY_SECRET || '');
+  let secret = typeof rawSecret === 'string' ? rawSecret : '';
+  if (isProd) {
+    if (secret.length < 16) {
+      throw new Error('GATEWAY_SECRET (>= 16 chars) is required when NODE_ENV=production');
+    }
+  } else if (!secret) {
+    if (!warnedEphemeralSecret) {
+      warnedEphemeralSecret = true;
+      console.warn('[GATEWAY WARN] GATEWAY_SECRET not set; using ephemeral random secret for development.');
+    }
+    secret = crypto.randomBytes(32).toString('hex');
+  }
+
+  const uploadApiKey = String(options.uploadApiKey !== undefined ? options.uploadApiKey : (env.UPLOAD_API_KEY || ''));
+  if (isProd && !uploadApiKey) {
+    throw new Error('UPLOAD_API_KEY is required when NODE_ENV=production');
+  }
+
   const ttlSec = Number.isFinite(Number(options.ttlSec)) ? Number(options.ttlSec) : DEFAULT_TTL_SEC;
+  const rateUploadPerMin = Number(options.rateUploadPerMin ?? env.RATE_UPLOAD_PER_MIN ?? DEFAULT_RATE_UPLOAD_PER_MIN);
+  const rateSearchPerMin = Number(options.rateSearchPerMin ?? env.RATE_SEARCH_PER_MIN ?? DEFAULT_RATE_SEARCH_PER_MIN);
+  const rateCopyPerMin = Number(options.rateCopyPerMin ?? env.RATE_COPY_PER_MIN ?? DEFAULT_RATE_COPY_PER_MIN);
+  const rateLimiter = createSlidingRateLimiter(60_000);
 
   const state = loadState(dataFile);
   const searchIndexCache = new Map(); // bookId -> { mtimeMs, data }
@@ -1036,7 +1304,8 @@ export function createGatewayServer(options = {}) {
     };
     state.sessions[sid] = data;
     persist();
-    res.setHeader('Set-Cookie', `mode2_sid=${sid}; HttpOnly; SameSite=Lax; Path=/`);
+    const secureFlag = isHttpsRequest(req) ? '; Secure' : '';
+    res.setHeader('Set-Cookie', `mode2_sid=${sid}; HttpOnly; SameSite=Lax; Path=/${secureFlag}`);
     return { sid, data };
   }
 
@@ -1060,8 +1329,8 @@ export function createGatewayServer(options = {}) {
 
   function readManifest(bookId) {
     if (!isSafeBookId(bookId)) return null;
-    const mp = path.join(artifactsDir, bookId, 'book-manifest.json');
-    if (!fs.existsSync(mp)) return null;
+    const mp = resolveContainedPath(artifactsDir, bookId, 'book-manifest.json');
+    if (!mp) return null;
     return JSON.parse(fs.readFileSync(mp, 'utf8'));
   }
 
@@ -1074,8 +1343,8 @@ export function createGatewayServer(options = {}) {
 
   function loadSearchIndex(bookId) {
     if (!isSafeBookId(bookId)) return null;
-    const ip = path.join(artifactsDir, bookId, 'search-index.json');
-    if (!fs.existsSync(ip)) return null;
+    const ip = resolveContainedPath(artifactsDir, bookId, 'search-index.json');
+    if (!ip) return null;
     const stat = fs.statSync(ip);
     const cached = searchIndexCache.get(bookId);
     if (cached && cached.mtimeMs === stat.mtimeMs) return cached.data;
@@ -1127,7 +1396,9 @@ export function createGatewayServer(options = {}) {
   }
 
   return http.createServer(async (req, res) => {
+    applySecurityHeaders(req, res);
     const method = (req.method || 'GET').toUpperCase();
+    const clientIp = getClientIp(req);
     let parsedUrl;
     let pathname;
     try {
@@ -1139,6 +1410,28 @@ export function createGatewayServer(options = {}) {
 
     if (pathname.includes('\0')) {
       return sendTextError(res, 404, 'not_found');
+    }
+
+    // Health & readiness probes
+    if (pathname === '/healthz' && method === 'GET') {
+      return sendJson(res, 200, { ok: true, uptimeSec: +(process.uptime()).toFixed(2), pid: process.pid });
+    }
+    if (pathname === '/readyz' && method === 'GET') {
+      let artifactsReadable = false;
+      let books = 0;
+      try {
+        fs.accessSync(artifactsDir, fs.constants.R_OK);
+        artifactsReadable = fs.statSync(artifactsDir).isDirectory();
+        if (artifactsReadable) books = listBooks().length;
+      } catch {
+        artifactsReadable = false;
+      }
+      return sendJson(res, artifactsReadable ? 200 : 503, {
+        ok: artifactsReadable,
+        artifactsReadable,
+        books,
+        wasmReady: gatewayWasmReady,
+      });
     }
 
     // CSRF Origin check on all mutating /api/* routes
@@ -1154,28 +1447,58 @@ export function createGatewayServer(options = {}) {
         return sendJson(res, 200, { books: listBooks() });
       }
 
-      // 1b. Upload & render an EPUB into Mode 2 (POST /api/books/upload?id=optional&maxChapters=6&maxPagesPerChapter=6)
+      // 1b. Upload & render an EPUB into Mode 2 (POST /api/books/upload?id=optional&overwrite=0|1&maxChapters=6&maxPagesPerChapter=6)
       if (pathname === '/api/books/upload' && method === 'POST') {
+        const rl = rateLimiter('upload', clientIp, rateUploadPerMin);
+        if (!rl.allowed) {
+          return sendJson(res, 429, { error: 'rate_limited' }, { 'Retry-After': String(rl.retryAfterSec) });
+        }
+        if (uploadApiKey) {
+          const provided = extractUploadKey(req);
+          if (!provided || !timingSafeEqualString(provided, uploadApiKey)) {
+            return sendJson(res, 401, { error: 'unauthorized' });
+          }
+        }
         const zipBytes = await readBinaryBody(req, MAX_UPLOAD_BYTES);
         if (zipBytes.length < 4 || zipBytes[0] !== 0x50 || zipBytes[1] !== 0x4b) {
           return sendJson(res, 400, { error: 'invalid_epub_zip' });
         }
         const rawId = parsedUrl.searchParams.get('id') || req.headers['x-book-id'] || '';
         const baseId = slugifyBookId(rawId || `upload-${Date.now().toString(36)}`);
-        const bookId = isSafeBookId(baseId) ? baseId : `upload-${crypto.randomBytes(4).toString('hex')}`;
+        const safeBaseId = isSafeBookId(baseId) ? baseId : `upload-${crypto.randomBytes(4).toString('hex')}`;
+        const overwrite = parsedUrl.searchParams.get('overwrite') === '1' || parsedUrl.searchParams.get('overwrite') === 'true';
+        let bookId = safeBaseId;
+        if (!overwrite && fs.existsSync(path.resolve(artifactsDir, bookId))) {
+          let suffix = 2;
+          while (suffix <= 9999 && fs.existsSync(path.resolve(artifactsDir, `${safeBaseId}-${suffix}`))) {
+            suffix++;
+          }
+          bookId = suffix <= 9999
+            ? `${safeBaseId}-${suffix}`
+            : `${safeBaseId}-${crypto.randomBytes(3).toString('hex')}`;
+        }
         const maxChapters = Math.max(1, Math.min(20, Number(parsedUrl.searchParams.get('maxChapters') || 6)));
         const maxPagesPerChapter = Math.max(1, Math.min(20, Number(parsedUrl.searchParams.get('maxPagesPerChapter') || 6)));
         const outDir = path.resolve(artifactsDir, bookId);
         if (!isInsideDir(artifactsDir, outDir)) {
           return sendJson(res, 400, { error: 'bad_book_id' });
         }
+
+        // Always stage & render into a sibling temp dir; only swap into outDir after render succeeds
+        fs.mkdirSync(artifactsDir, { recursive: true });
+        const stageDir = path.resolve(artifactsDir, `.staging-${bookId}-${crypto.randomBytes(6).toString('hex')}`);
+        if (!isInsideDir(artifactsDir, stageDir)) {
+          return sendJson(res, 500, { error: 'unsafe_staging_dir' });
+        }
         let staged;
         try {
-          staged = stageUploadedEpub(zipBytes, outDir, maxChapters);
+          staged = stageUploadedEpub(zipBytes, stageDir, maxChapters);
         } catch (err) {
+          safeRmDirInside(artifactsDir, stageDir);
           return sendJson(res, 422, { error: 'epub_stage_failed', detail: String(err?.message || err) });
         }
         if (!staged.chapters.length) {
+          safeRmDirInside(artifactsDir, stageDir);
           return sendJson(res, 422, { error: 'no_renderable_chapters' });
         }
         const workerPath = path.join(ROOT_DIR, 'mode2-poc', 'worker', 'render-book.mjs');
@@ -1183,7 +1506,7 @@ export function createGatewayServer(options = {}) {
           let stderr = '';
           const child = spawn(
             process.execPath,
-            [workerPath, '--staged', outDir, '--out', outDir, '--slim', '--maxChapters', String(maxChapters), '--maxPagesPerChapter', String(maxPagesPerChapter)],
+            [workerPath, '--staged', stageDir, '--out', stageDir, '--bookId', bookId, '--slim', '--maxChapters', String(maxChapters), '--maxPagesPerChapter', String(maxPagesPerChapter)],
             { cwd: ROOT_DIR, stdio: ['ignore', 'ignore', 'pipe'] },
           );
           child.stderr.on('data', (d) => { stderr += d.toString(); if (stderr.length > 2000) stderr = stderr.slice(-2000); });
@@ -1191,12 +1514,43 @@ export function createGatewayServer(options = {}) {
           child.on('error', (err) => resolve({ code: 1, stderr: String(err?.message || err) }));
         });
         if (renderRes.code !== 0) {
-          try { fs.rmSync(outDir, { recursive: true, force: true }); } catch { /* ignore */ }
+          safeRmDirInside(artifactsDir, stageDir);
           return sendJson(res, 500, { error: 'render_failed', detail: renderRes.stderr.trim().slice(0, 500) });
         }
         // Remove temporary staged HTML/assets now that canonical Vector PDFs & text.json are built
-        try { fs.rmSync(path.join(outDir, 'staged'), { recursive: true, force: true }); } catch { /* ignore */ }
-        try { fs.rmSync(path.join(outDir, 'staged-manifest.json'), { force: true }); } catch { /* ignore */ }
+        try { fs.rmSync(path.join(stageDir, 'staged'), { recursive: true, force: true }); } catch { /* ignore */ }
+        try { fs.rmSync(path.join(stageDir, 'staged-manifest.json'), { force: true }); } catch { /* ignore */ }
+
+        // Atomic swap into outDir (backup & rollback on failure so existing books are never wiped)
+        let backupDir = null;
+        try {
+          const realArtifacts = fs.realpathSync(artifactsDir);
+          const realStage = fs.realpathSync(stageDir);
+          if (!isInsideDir(realArtifacts, realStage)) {
+            throw new Error('unsafe_staging_realpath');
+          }
+          if (fs.existsSync(outDir)) {
+            const realOut = fs.realpathSync(outDir);
+            if (!isInsideDir(realArtifacts, realOut)) {
+              throw new Error('unsafe_target_realpath');
+            }
+            backupDir = path.resolve(artifactsDir, `.bak-${bookId}-${crypto.randomBytes(6).toString('hex')}`);
+            fs.renameSync(realOut, backupDir);
+          }
+          fs.renameSync(realStage, outDir);
+          if (backupDir) safeRmDirInside(artifactsDir, backupDir);
+        } catch (swapErr) {
+          try {
+            if (backupDir && fs.existsSync(backupDir) && !fs.existsSync(outDir)) {
+              fs.renameSync(backupDir, outDir);
+            }
+          } catch {
+            // ignore rollback error
+          }
+          safeRmDirInside(artifactsDir, stageDir);
+          return sendJson(res, 500, { error: 'atomic_swap_failed', detail: String(swapErr?.message || swapErr) });
+        }
+
         const manifest = readManifest(bookId);
         return sendJson(res, 201, {
           bookId,
@@ -1302,7 +1656,7 @@ export function createGatewayServer(options = {}) {
           if (p.chapterPdf) out.chapterPdfUrl = sign(`/books/${bookId}/${p.chapterPdf}`);
           return out;
         });
-        const hasAnswerKey = fs.existsSync(path.join(artifactsDir, bookId, 'private', 'answer-key.json'));
+        const hasAnswerKey = Boolean(resolveContainedPath(artifactsDir, bookId, 'private', 'answer-key.json'));
         return sendJson(res, 200, {
           ...manifest,
           hasAnswerKey,
@@ -1328,147 +1682,30 @@ export function createGatewayServer(options = {}) {
 
       const copyMatch = /^\/api\/books\/([a-zA-Z0-9._-]+)\/events\/copy$/.exec(pathname);
       if (copyMatch && method === 'POST') {
+        const rl = rateLimiter('copy', clientIp, rateCopyPerMin);
+        if (!rl.allowed) {
+          return sendJson(res, 429, { error: 'rate_limited' }, { 'Retry-After': String(rl.retryAfterSec) });
+        }
         const bookId = copyMatch[1];
         if (!isSafeBookId(bookId)) return sendTextError(res, 404, 'book_not_found');
         const { data } = getOrCreateSession(req, res);
         const manifest = readManifest(bookId);
         if (!manifest) return sendTextError(res, 404, 'book_not_found');
         const body = await readJsonBody(req);
-        const { used, limit, remaining } = getQuota(bookId, data, manifest);
-        if (gatewayWasmReady) {
-          const dec = wasmValidateCopyQuota(used, limit, Number(body.chars));
-          if (!dec.valid) return sendJson(res, 400, { error: dec.error || 'bad_chars' });
-          if (!dec.allowed) {
-            return sendJson(res, 403, { error: dec.error || 'copy_quota_exceeded', used: dec.used, limit: dec.limit, remaining: dec.remaining });
-          }
-          data.copiedByBook[bookId] = dec.used;
-          persist();
-          return sendJson(res, 200, { allowed: true, used: dec.used, limit: dec.limit, remaining: dec.remaining, engine: 'rust-wasm' });
+        const { used, limit } = getQuota(bookId, data, manifest);
+        const dec = validateCopyQuotaDecision(used, limit, body.chars);
+        if (!dec.valid) return sendJson(res, 400, { error: dec.error || 'bad_chars' });
+        if (!dec.allowed) {
+          return sendJson(res, 403, { error: dec.error || 'copy_quota_exceeded', used: dec.used, limit: dec.limit, remaining: dec.remaining });
         }
-        const reqChars = Number(body.chars);
-        if (!Number.isSafeInteger(reqChars) || reqChars <= 0) {
-          return sendJson(res, 400, { error: 'bad_chars' });
-        }
-        if (used + reqChars > limit) {
-          return sendJson(res, 403, { error: 'copy_quota_exceeded', used, limit, remaining });
-        }
-        const nextUsed = used + reqChars;
-        data.copiedByBook[bookId] = nextUsed;
+        data.copiedByBook[bookId] = dec.used;
         persist();
-        return sendJson(res, 200, { allowed: true, used: nextUsed, limit, remaining: limit - nextUsed });
-      }
-
-      // 6b. Unified chapter-html endpoint for instant Mode 2 -> Blitz WASM live font reflow (same origin, zero reload!)
-      const chHtmlMatch = /^\/api\/books\/([a-zA-Z0-9._-]+)\/chapter-html$/.exec(pathname);
-      if (chHtmlMatch && method === 'GET') {
-        const bookId = chHtmlMatch[1];
-        if (!isSafeBookId(bookId)) return sendTextError(res, 404, 'not_found');
-        const manifest = readManifest(bookId);
-        if (!manifest) return sendTextError(res, 404, 'book_not_found');
-        const pageIndex = Math.max(0, Math.min(Math.max(0, (manifest.pages || []).length - 1), Number(parsedUrl.searchParams.get('page') || 0) || 0));
-        const bookDir = path.resolve(artifactsDir, bookId);
-        if (!isInsideDir(artifactsDir, bookDir)) return sendTextError(res, 404, 'not_found');
-
-        // Priority 1: Original staged HTML/XHTML (when kept on disk)
-        const smPath = path.join(bookDir, 'staged-manifest.json');
-        const stagedRoot = path.join(bookDir, 'staged');
-        if (fs.existsSync(smPath) && fs.existsSync(stagedRoot)) {
-          try {
-            const sm = JSON.parse(fs.readFileSync(smPath, 'utf8'));
-            const pageMeta = manifest.pages?.[pageIndex];
-            const chapters = sm.chapters || [];
-            const ch = chapters.find((c) => pageMeta?.spineHref && (c.sourceHref === pageMeta.spineHref || path.basename(c.sourceHref || '') === path.basename(pageMeta.spineHref)))
-              || chapters[0];
-            if (ch) {
-              const sf = normalizePosixRel(String(ch.stagedFile || ch.staged_file || '').replace(/^staged\//, ''));
-              const full = sf && !containsPrivateSegment(sf) ? path.resolve(stagedRoot, sf) : null;
-              if (full && isInsideDir(stagedRoot, full) && fs.existsSync(full)) {
-                const rawHtml = fs.readFileSync(full, 'utf8')
-                  .replace(/<script\b[\s\S]*?<\/script>/gi, '')
-                  .replace(/<script\b[^>]*\/?>/gi, '')
-                  .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
-                return sendJson(res, 200, {
-                  bookId,
-                  title: manifest.title || bookId,
-                  dir: ch.dir || manifest.dir || 'ltr',
-                  language: manifest.language || '',
-                  pageIndex,
-                  source: 'staged-html',
-                  html: rawHtml,
-                });
-              }
-            }
-          } catch {
-            // fall through to universal text.json reconstruction
-          }
-        }
-
-        // Priority 2: Universal semantic HTML reconstructed from book's text.json v2 pages
-        // (works for ALL books in Mode 2, even after temporary staged files are removed)
-        const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-        const pages = manifest.pages || [];
-        const start = Math.max(0, pageIndex);
-        const end = Math.min(pages.length, start + 6);
-        const blocks = [];
-        let dir = manifest.dir || 'ltr';
-        for (let i = start; i < end; i++) {
-          const pm = pages[i];
-          if (!pm?.text) continue;
-          const tp = path.resolve(bookDir, normalizePosixRel(pm.text) || '');
-          if (!isInsideDir(bookDir, tp) || !fs.existsSync(tp)) continue;
-          try {
-            const td = JSON.parse(fs.readFileSync(tp, 'utf8'));
-            if (td.dir) dir = td.dir;
-            const words = td.words || [];
-            if (!words.length) continue;
-            // Group words into paragraphs using visual line gaps from text.json
-            const lineObjs = [];
-            if (Array.isArray(td.lines) && td.lines.length) {
-              for (const ln of td.lines) {
-                const [s0, s1] = ln.words || [0, 0];
-                const slice = words.slice(s0, s1);
-                if (!slice.length) continue;
-                const txt = slice.map((w, wi) => `${w.t || ''}${(wi < slice.length - 1 && w.sp === 1) ? ' ' : ''}`).join('').trim();
-                const avgH = slice.reduce((acc, w) => acc + (w.r?.[3] || 14), 0) / slice.length;
-                if (txt) lineObjs.push({ txt, y: slice[0].r?.[1] || 0, h: avgH });
-              }
-            } else {
-              const txt = words.map((w, wi) => `${w.t || ''}${(wi < words.length - 1 && w.sp === 1) ? ' ' : ''}`).join('').trim();
-              if (txt) lineObjs.push({ txt, y: 0, h: 14 });
-            }
-            blocks.push(`<h2>Page ${i + 1}</h2>`);
-            let curPara = [];
-            let prevBottom = null;
-            for (const lo of lineObjs) {
-              const gap = prevBottom !== null ? lo.y - prevBottom : 0;
-              if (curPara.length && (gap > lo.h * 0.95 || lo.h > 21)) {
-                blocks.push(`<p>${esc(curPara.join(' '))}</p>`);
-                curPara = [];
-              }
-              if (lo.h > 21) {
-                blocks.push(`<h3>${esc(lo.txt)}</h3>`);
-                prevBottom = lo.y + lo.h;
-              } else {
-                curPara.push(lo.txt);
-                prevBottom = lo.y + lo.h;
-              }
-            }
-            if (curPara.length) blocks.push(`<p>${esc(curPara.join(' '))}</p>`);
-          } catch {
-            // skip malformed page text
-          }
-        }
-        const safeTitle = esc(manifest.title || bookId);
-        const bodyHtml = blocks.length ? blocks.join('\n') : `<p>No extractable text found for ${safeTitle}.</p>`;
-        const html = `<!DOCTYPE html><html dir="${esc(dir)}" lang="${esc(manifest.language || 'en')}"><head><meta charset="utf-8"/><title>${safeTitle}</title></head><body><h1>${safeTitle}</h1>${bodyHtml}</body></html>`;
         return sendJson(res, 200, {
-          bookId,
-          title: manifest.title || bookId,
-          dir,
-          language: manifest.language || '',
-          pageIndex,
-          source: 'text-json',
-          html,
+          allowed: true,
+          used: dec.used,
+          limit: dec.limit,
+          remaining: dec.remaining,
+          ...(gatewayWasmReady ? { engine: 'rust-wasm' } : {}),
         });
       }
 
@@ -1521,6 +1758,10 @@ export function createGatewayServer(options = {}) {
       // 7. Search API (Unicode NFC literal substring match over server-only search-index.json)
       const searchMatch = /^\/api\/books\/([a-zA-Z0-9._-]+)\/search$/.exec(pathname);
       if (searchMatch && method === 'GET') {
+        const rl = rateLimiter('search', clientIp, rateSearchPerMin);
+        if (!rl.allowed) {
+          return sendJson(res, 429, { error: 'rate_limited' }, { 'Retry-After': String(rl.retryAfterSec) });
+        }
         const bookId = searchMatch[1];
         if (!isSafeBookId(bookId)) return sendTextError(res, 404, 'book_not_found');
         const q = parsedUrl.searchParams.get('q') || '';
@@ -1766,8 +2007,8 @@ export function createGatewayServer(options = {}) {
         const bookId = gradeMatch[1];
         if (!isSafeBookId(bookId)) return sendTextError(res, 404, 'book_not_found');
         const { data } = getOrCreateSession(req, res);
-        const keyPath = path.resolve(artifactsDir, bookId, 'private', 'answer-key.json');
-        if (!isInsideDir(artifactsDir, keyPath) || !fs.existsSync(keyPath)) {
+        const keyPath = resolveContainedPath(artifactsDir, bookId, 'private', 'answer-key.json');
+        if (!keyPath) {
           return sendTextError(res, 404, 'answer_key_not_found');
         }
         const body = await readJsonBody(req);
@@ -1950,18 +2191,26 @@ export function createGatewayServer(options = {}) {
           (sum, a) => sum + (a.anchor && typeof a.anchor.quote === 'string' ? a.anchor.quote.length : 0),
           0
         );
-        const { used, limit, remaining } = getQuota(bookId, data, manifest);
-        if (used + quotedChars > limit) {
-          return sendJson(res, 403, {
-            error: 'copy_quota_exceeded',
-            used,
-            limit,
-            remaining,
-            requested: quotedChars,
-          });
-        }
+        const { used, limit } = getQuota(bookId, data, manifest);
+        let nextUsed = used;
+        let nextRemaining = Math.max(0, limit - used);
         if (quotedChars > 0) {
-          data.copiedByBook[bookId] = used + quotedChars;
+          const dec = validateCopyQuotaDecision(used, limit, quotedChars);
+          if (!dec.valid) {
+            return sendJson(res, 400, { error: dec.error || 'bad_chars' });
+          }
+          if (!dec.allowed) {
+            return sendJson(res, 403, {
+              error: dec.error || 'copy_quota_exceeded',
+              used: dec.used,
+              limit: dec.limit,
+              remaining: dec.remaining,
+              requested: quotedChars,
+            });
+          }
+          nextUsed = dec.used;
+          nextRemaining = dec.remaining;
+          data.copiedByBook[bookId] = nextUsed;
           persist();
         }
         const exportedAt = new Date().toISOString();
@@ -1976,7 +2225,7 @@ export function createGatewayServer(options = {}) {
               title: manifest.title || bookId,
               exportedAt,
               quotedChars,
-              quota: { used: used + quotedChars, limit, remaining: limit - (used + quotedChars) },
+              quota: { used: nextUsed, limit, remaining: nextRemaining },
               annotations,
             },
             { 'Content-Disposition': `attachment; filename="${bookId}-notes.json"` }
@@ -2012,7 +2261,6 @@ export function createGatewayServer(options = {}) {
         } catch {
           kfxOnline = false;
         }
-        const blitzWasmExists = fs.existsSync(path.join(ROOT_DIR, 'pkg', 'pro_bg.wasm'));
         return sendJson(res, 200, {
           system: 'unified-ereader-v1',
           origin: `http://127.0.0.1:${PORT}`,
@@ -2029,11 +2277,6 @@ export function createGatewayServer(options = {}) {
               books: kfxBooks,
               role: 'Zero-Chromium protected <defs>/<use> SVG (<text>=0)',
             },
-            blitzWasm: {
-              online: blitzWasmExists,
-              engine: 'blitz 0.3 + stylo 0.25 + taffy 0.16 + parley 0.14',
-              role: 'Client-side WASM engine + OverlayHost (geometry/links/forms/reflow)',
-            },
             epubCoreWasm: {
               online: gatewayWasmReady,
               role: 'Shared Rust/WASM security, quota, grading & SM-2',
@@ -2044,8 +2287,25 @@ export function createGatewayServer(options = {}) {
 
       // 14c. Same-origin reverse proxy to Open-KFX Rust gateway (/api/kfx/* -> OPEN_KFX_URL/*)
       if (pathname === '/api/kfx' || pathname.startsWith('/api/kfx/')) {
+        const rawReqPath = (req.url || '/').split('?')[0];
+        const rawSubPath = rawReqPath.startsWith('/api/kfx') ? (rawReqPath.slice('/api/kfx'.length) || '/') : (pathname.slice('/api/kfx'.length) || '/');
+        const decodedRawSub = iterativeDecodePath(rawSubPath, 3);
         const subPath = pathname.slice('/api/kfx'.length) || '/';
-        if (containsPrivateSegment(subPath) || /\/private(\/|$)/i.test(subPath)) {
+        const decodedSub = iterativeDecodePath(subPath, 3);
+        if (
+          decodedRawSub === null ||
+          decodedSub === null ||
+          decodedRawSub.includes('\0') ||
+          decodedSub.includes('\0') ||
+          decodedRawSub.includes('\\') ||
+          decodedSub.includes('\\') ||
+          hasDotDotSegment(decodedRawSub) ||
+          hasDotDotSegment(decodedSub) ||
+          containsPrivateSegment(decodedRawSub) ||
+          containsPrivateSegment(decodedSub) ||
+          /\/private(\/|$)/i.test(decodedRawSub) ||
+          /\/private(\/|$)/i.test(decodedSub)
+        ) {
           return sendTextError(res, 404, 'not_found');
         }
         let upstreamUrl;
@@ -2186,8 +2446,52 @@ export function createGatewayServer(options = {}) {
         ) {
           return sendTextError(res, 404, 'not_found');
         }
-        const ext = path.extname(realPath).toLowerCase();
         const watermarkHeader = `mode2-wm-${signPath(pathname, exp).slice(0, 12)}`;
+        // Dynamically rewrite relative media/ paths inside forms.json to short-lived signed /books/:id/media/... URLs
+        if (normRel.toLowerCase().endsWith('.forms.json')) {
+          try {
+            const formsObj = JSON.parse(fs.readFileSync(realPath, 'utf8'));
+            const mediaExp = Math.floor(Date.now() / 1000) + ttlSec;
+            const signMediaSrc = (rawSrc) => {
+              if (typeof rawSrc !== 'string') return '';
+              const cleaned = rawSrc.trim().replace(/^\.\//, '').replace(/^\/+/, '');
+              if (!cleaned) return '';
+              if (/^(javascript|data|vbscript|https?:)/i.test(cleaned)) return '';
+              const normMedia = normalizePosixRel(cleaned);
+              if (!normMedia || containsPrivateSegment(normMedia) || !normMedia.startsWith('media/') || !MEDIA_EXT_RE.test(normMedia)) {
+                return '';
+              }
+              const mediaFile = resolveContainedPath(realBookRoot, normMedia);
+              if (!mediaFile || fs.statSync(mediaFile).isDirectory()) return '';
+              const urlPath = `/books/${bookId}/${normMedia}`;
+              return `${urlPath}?exp=${mediaExp}&sig=${signPath(urlPath, mediaExp)}`;
+            };
+            if (formsObj && Array.isArray(formsObj.fields)) {
+              for (const f of formsObj.fields) {
+                if (!f || (f.kind !== 'media' && f.kind !== 'audio' && f.kind !== 'video')) continue;
+                if (typeof f.src === 'string' && f.src.trim()) {
+                  const signed = signMediaSrc(f.src);
+                  f.src = signed;
+                  if (signed) f.signedSrc = signed;
+                }
+                if (Array.isArray(f.tracks)) {
+                  f.tracks = f.tracks.map((tr) => {
+                    if (!tr || typeof tr !== 'object') return tr;
+                    const signedTrack = signMediaSrc(tr.src);
+                    return { ...tr, src: signedTrack, ...(signedTrack ? { signedSrc: signedTrack } : {}) };
+                  }).filter((tr) => tr && tr.src);
+                }
+              }
+            }
+            return sendJson(res, 200, formsObj, {
+              'X-Content-Watermark': watermarkHeader,
+              'Cache-Control': 'private, no-store',
+            });
+          } catch {
+            // fall through to raw file serve if JSON cannot be parsed
+          }
+        }
+        const ext = path.extname(realPath).toLowerCase();
         return serveRangedFile(req, res, realPath, MIME[ext] || 'application/octet-stream', {
           'X-Content-Watermark': watermarkHeader,
         });
