@@ -64,7 +64,7 @@ function runRender({ stagedDir, outDir, bookId, maxChapters, maxPagesPerChapter 
       '--bookId', bookId,
       '--maxChapters', String(maxChapters),
       '--maxPagesPerChapter', String(maxPagesPerChapter),
-      '--slim',
+      '--raster', 'none',
     ],
     {
       cwd: ROOT,
