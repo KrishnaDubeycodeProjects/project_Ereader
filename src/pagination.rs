@@ -181,7 +181,22 @@ fn collect_spans(
             })
             .map(|a| a.value.as_ref())
             .unwrap_or("");
-        let is_compact_container = matches!(tag, "blockquote" | "pre" | "figure")
+        let style_attr = el
+            .attrs
+            .iter()
+            .find(|a| {
+                let name: &str = a.name.local.as_ref();
+                name == "style"
+            })
+            .map(|a| a.value.as_ref())
+            .unwrap_or("");
+        let style_low = style_attr.to_ascii_lowercase();
+        let has_break_avoid = style_low.contains("break-inside:avoid")
+            || style_low.contains("break-inside: avoid")
+            || style_low.contains("page-break-inside:avoid")
+            || style_low.contains("page-break-inside: avoid");
+        let is_compact_container = has_break_avoid
+            || matches!(tag, "blockquote" | "pre" | "figure" | "h1" | "h2" | "h3")
             || class_attr.split_whitespace().any(|c| {
                 matches!(
                     c,

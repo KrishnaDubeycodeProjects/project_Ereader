@@ -26,7 +26,22 @@ export class EpubEngine {
      * rendering and paints with remaining resources.
      */
     fail_asset(url: string, error: string): boolean;
+    /**
+     * Recovers the active page index containing `quote` after live font reflow.
+     */
+    find_anchor_page(quote: string): number;
     get_metrics(): any;
+    /**
+     * Exports exact Parley word & grapheme-cluster geometry (`text.json` v2 schema)
+     * for `page_index`, enabling flat selection, highlights, search, TTS, and quota
+     * inside the unified `OverlayHost`.
+     */
+    get_page_geometry(page_index: number): any;
+    /**
+     * Exports tight per-line hyperlinks, interactive form controls, and structured
+     * screen-reader semantics (`heading` / `list` / `table` / `figure`) for `page_index`.
+     */
+    get_page_overlay_meta(page_index: number): any;
     get_pages(): any;
     /**
      * Returns URLs of stylesheets, images, or fonts requested during document
@@ -67,7 +82,8 @@ export class EpubEngine {
     register_asset(url: string, bytes: Uint8Array | number[]): void;
     /**
      * Registers an additional publication font (`.ttf` / `.woff2`) into the
-     * isolated WASM font collection.
+     * isolated WASM font collection. If a document is already loaded, reloads
+     * it immediately so newly registered script packs re-shape & re-paginate.
      */
     register_font(bytes: Uint8Array | number[]): void;
     /**
@@ -89,6 +105,12 @@ export class EpubEngine {
      * Enables or disables line-aware deterministic pagination.
      */
     set_paginated(paginated: boolean): void;
+    /**
+     * Live typography reflow & theme override via Stylo UA stylesheet.
+     * Adjusts `font-size`, `line-height`, `padding`, and theme palette cleanly
+     * across Stylo + Taffy + Parley + line-aware pagination.
+     */
+    set_typography_prefs(font_scale: number, line_height: number, margin_px: number, theme: string): void;
     /**
      * Configures logical CSS page dimensions, HiDPI scale, and optical zoom.
      *
@@ -129,7 +151,10 @@ export interface InitOutput {
     readonly epubengine_current_page: (a: number) => number;
     readonly epubengine_extend_text_selection: (a: number, b: number, c: number) => number;
     readonly epubengine_fail_asset: (a: number, b: number, c: number, d: number, e: number) => number;
+    readonly epubengine_find_anchor_page: (a: number, b: number, c: number) => number;
     readonly epubengine_get_metrics: (a: number) => any;
+    readonly epubengine_get_page_geometry: (a: number, b: number) => any;
+    readonly epubengine_get_page_overlay_meta: (a: number, b: number) => any;
     readonly epubengine_get_pages: (a: number) => any;
     readonly epubengine_get_pending_assets: (a: number) => any;
     readonly epubengine_get_selected_text: (a: number) => [number, number];
@@ -150,6 +175,7 @@ export interface InitOutput {
     readonly epubengine_scroll_by: (a: number, b: number) => number;
     readonly epubengine_scroll_to: (a: number, b: number) => number;
     readonly epubengine_set_paginated: (a: number, b: number) => void;
+    readonly epubengine_set_typography_prefs: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly epubengine_set_viewport: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly epubengine_set_zoom: (a: number, b: number) => void;
     readonly epubengine_skip_pending_assets: (a: number) => void;

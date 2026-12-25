@@ -98,7 +98,7 @@ async function run() {
   await page.getByRole('button', { name: 'System', exact: true }).click();
   await page.waitForSelector('.exact-sys-grid', { timeout: 5000 });
   const statusRows = await page.locator('.exact-sys-row').count();
-  assert.equal(statusRows, 5, 'Expected all 5 unified engine rows in System Status');
+  assert.equal(statusRows, 6, 'Expected all 6 unified engine rows in System Status');
 
   // Return cleanly to Exact PDF
   await page.selectOption('.exact-engine-select', 'pdf');

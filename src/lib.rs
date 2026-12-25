@@ -1,5 +1,7 @@
 mod assets;
 mod fonts;
+mod geometry_export;
+mod overlay_export;
 mod pagination;
 
 use std::sync::{Arc, Mutex};
@@ -169,6 +171,9 @@ pub struct EpubEngine {
     asset_store: Arc<Mutex<AssetStore>>,
     extra_fonts: Vec<Vec<u8>>,
     pixel_buf: Vec<u8>,
+    prefs_sheet: Option<UserAgentStylesheet>,
+    last_source: Option<(String, Option<String>, bool)>,
+    bg_rgba: [u8; 4],
 }
 
 impl Default for EpubEngine {
@@ -204,6 +209,9 @@ impl EpubEngine {
             asset_store: Arc::new(Mutex::new(AssetStore::default())),
             extra_fonts: Vec::new(),
             pixel_buf: Vec::new(),
+            prefs_sheet: None,
+            last_source: None,
+            bg_rgba: [252, 250, 245, 255],
         }
     }
 
@@ -253,9 +261,114 @@ impl EpubEngine {
     }
 
     /// Registers an additional publication font (`.ttf` / `.woff2`) into the
-    /// isolated WASM font collection.
+    /// isolated WASM font collection. If a document is already loaded, reloads
+    /// it immediately so newly registered script packs re-shape & re-paginate.
     pub fn register_font(&mut self, bytes: &[u8]) {
         self.extra_fonts.push(bytes.to_vec());
+        if let Some((src, base, is_xhtml)) = self.last_source.clone() {
+            let _ = self.load_document(&src, base, is_xhtml);
+        }
+    }
+
+    /// Live typography reflow & theme override via Stylo UA stylesheet.
+    /// Adjusts `font-size`, `line-height`, `padding`, and theme palette cleanly
+    /// across Stylo + Taffy + Parley + line-aware pagination.
+    pub fn set_typography_prefs(
+        &mut self,
+        font_scale: f32,
+        line_height: f32,
+        margin_px: f32,
+        theme: &str,
+    ) {
+        let fs = (16.0 * font_scale.clamp(0.65, 2.5)).round();
+        let lh = line_height.clamp(1.1, 2.4);
+        let pad = margin_px.clamp(8.0, 96.0).round();
+        let (bg, fg, heading_fg, rgba) = match theme {
+            "sepia" => ("#f4ecd8", "#3b2f1e", "#2b2012", [244, 236, 216, 255]),
+            "dark" => ("#0f172a", "#e2e8f0", "#f8fafc", [15, 23, 42, 255]),
+            "high-contrast" => ("#000000", "#ffffff", "#facc15", [0, 0, 0, 255]),
+            _ => ("#fcfaf5", "#262626", "#0f172a", [252, 250, 245, 255]),
+        };
+        self.bg_rgba = rgba;
+        let css = format!(
+            "html, body {{ background-color: {bg} !important; color: {fg} !important; font-size: {fs}px !important; line-height: {lh:.2} !important; }} body {{ padding: {pad}px !important; }} h1, h2, h3, h4 {{ color: {heading_fg} !important; }}"
+        );
+        let next_sheet = UserAgentStylesheet::parse(&css);
+        if let Some(ref mut doc) = self.doc {
+            if let Some(prev) = self.prefs_sheet.take() {
+                doc.remove_user_agent_stylesheet(&prev);
+            }
+            doc.add_user_agent_stylesheet(next_sheet.clone());
+        }
+        self.prefs_sheet = Some(next_sheet);
+        self.resolve_layout();
+    }
+
+    /// Exports exact Parley word & grapheme-cluster geometry (`text.json` v2 schema)
+    /// for `page_index`, enabling flat selection, highlights, search, TTS, and quota
+    /// inside the unified `OverlayHost`.
+    pub fn get_page_geometry(&self, page_index: usize) -> JsValue {
+        let Some(ref doc) = self.doc else {
+            return JsValue::NULL;
+        };
+        let Some(&page) = self.pages.get(page_index) else {
+            return JsValue::NULL;
+        };
+        let geom = geometry_export::export_page_geometry(
+            doc,
+            page,
+            self.page_width as f64,
+            self.page_height as f64,
+        );
+        serde_wasm_bindgen::to_value(&geom).unwrap_or(JsValue::NULL)
+    }
+
+    /// Exports tight per-line hyperlinks, interactive form controls, and structured
+    /// screen-reader semantics (`heading` / `list` / `table` / `figure`) for `page_index`.
+    pub fn get_page_overlay_meta(&self, page_index: usize) -> JsValue {
+        let Some(ref doc) = self.doc else {
+            return JsValue::NULL;
+        };
+        let Some(&page) = self.pages.get(page_index) else {
+            return JsValue::NULL;
+        };
+        let meta = overlay_export::export_page_overlay_meta(
+            doc,
+            page,
+            self.page_width as f64,
+            self.page_height as f64,
+        );
+        serde_wasm_bindgen::to_value(&meta).unwrap_or(JsValue::NULL)
+    }
+
+    /// Recovers the active page index containing `quote` after live font reflow.
+    pub fn find_anchor_page(&self, quote: &str) -> i32 {
+        let needle = quote.trim().to_lowercase();
+        if needle.is_empty() {
+            return -1;
+        }
+        let Some(ref doc) = self.doc else {
+            return -1;
+        };
+        for (idx, &page) in self.pages.iter().enumerate() {
+            let geom = geometry_export::export_page_geometry(
+                doc,
+                page,
+                self.page_width as f64,
+                self.page_height as f64,
+            );
+            let joined = geom
+                .words
+                .iter()
+                .map(|w| w.t.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase();
+            if joined.contains(&needle) {
+                return idx as i32;
+            }
+        }
+        -1
     }
 
     /// Pre-registers an asset (CSS stylesheet, PNG/JPEG/SVG/WebP image, or font)
@@ -281,15 +394,20 @@ impl EpubEngine {
         let net_provider = Arc::new(MemoryNetProvider::new(self.asset_store.clone()));
         let font_ctx = build_locked_font_context(&self.extra_fonts);
 
+        self.last_source = Some((content.to_string(), base_url.clone(), is_xhtml));
+        let mut ua_sheets = vec![
+            UserAgentStylesheet::default_sheet(),
+            UserAgentStylesheet::parse(EPUB_UA_CSS),
+        ];
+        if let Some(ref ps) = self.prefs_sheet {
+            ua_sheets.push(ps.clone());
+        }
         let config = DocumentConfig {
             viewport: Some(self.build_blitz_viewport()),
             base_url: Some(
                 base_url.unwrap_or_else(|| "https://epub.local/chapter.xhtml".to_string()),
             ),
-            ua_stylesheets: vec![
-                UserAgentStylesheet::default_sheet(),
-                UserAgentStylesheet::parse(EPUB_UA_CSS),
-            ],
+            ua_stylesheets: ua_sheets,
             net_provider: Some(net_provider),
             html_parser_provider: Some(Arc::new(HtmlProvider)),
             font_ctx: Some(font_ctx),
@@ -426,7 +544,8 @@ impl EpubEngine {
         };
 
         let doc_opt = &mut self.doc;
-        let bg_color = BlitzColor::from_rgba8(252, 250, 245, 255);
+        let [br, bg, bb, ba] = self.bg_rgba;
+        let bg_color = BlitzColor::from_rgba8(br, bg, bb, ba);
 
         self.renderer.render_to_vec(
             |scene| {

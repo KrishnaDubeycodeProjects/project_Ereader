@@ -73,10 +73,42 @@ export class EpubEngine {
         return ret !== 0;
     }
     /**
+     * Recovers the active page index containing `quote` after live font reflow.
+     * @param {string} quote
+     * @returns {number}
+     */
+    find_anchor_page(quote) {
+        const ptr0 = passStringToWasm0(quote, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.epubengine_find_anchor_page(this.__wbg_ptr, ptr0, len0);
+        return ret;
+    }
+    /**
      * @returns {any}
      */
     get_metrics() {
         const ret = wasm.epubengine_get_metrics(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * Exports exact Parley word & grapheme-cluster geometry (`text.json` v2 schema)
+     * for `page_index`, enabling flat selection, highlights, search, TTS, and quota
+     * inside the unified `OverlayHost`.
+     * @param {number} page_index
+     * @returns {any}
+     */
+    get_page_geometry(page_index) {
+        const ret = wasm.epubengine_get_page_geometry(this.__wbg_ptr, page_index);
+        return ret;
+    }
+    /**
+     * Exports tight per-line hyperlinks, interactive form controls, and structured
+     * screen-reader semantics (`heading` / `list` / `table` / `figure`) for `page_index`.
+     * @param {number} page_index
+     * @returns {any}
+     */
+    get_page_overlay_meta(page_index) {
+        const ret = wasm.epubengine_get_page_overlay_meta(this.__wbg_ptr, page_index);
         return ret;
     }
     /**
@@ -232,7 +264,8 @@ export class EpubEngine {
     }
     /**
      * Registers an additional publication font (`.ttf` / `.woff2`) into the
-     * isolated WASM font collection.
+     * isolated WASM font collection. If a document is already loaded, reloads
+     * it immediately so newly registered script packs re-shape & re-paginate.
      * @param {Uint8Array | number[]} bytes
      */
     register_font(bytes) {
@@ -294,6 +327,23 @@ export class EpubEngine {
      */
     set_paginated(paginated) {
         wasm.epubengine_set_paginated(this.__wbg_ptr, paginated);
+    }
+    /**
+     * Live typography reflow & theme override via Stylo UA stylesheet.
+     * Adjusts `font-size`, `line-height`, `padding`, and theme palette cleanly
+     * across Stylo + Taffy + Parley + line-aware pagination.
+     * @param {number} font_scale
+     * @param {number} line_height
+     * @param {number} margin_px
+     * @param {string} theme
+     */
+    set_typography_prefs(font_scale, line_height, margin_px, theme) {
+        const val2 = +font_scale;
+        const val3 = +line_height;
+        const val4 = +margin_px;
+        const ptr0 = passStringToWasm0(theme, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.epubengine_set_typography_prefs(this.__wbg_ptr, val2, val3, val4, ptr0, len0);
     }
     /**
      * Configures logical CSS page dimensions, HiDPI scale, and optical zoom.

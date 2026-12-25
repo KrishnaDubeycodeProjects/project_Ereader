@@ -1770,6 +1770,7 @@ export function createGatewayServer(options = {}) {
         } catch {
           kfxOnline = false;
         }
+        const blitzWasmExists = fs.existsSync(path.join(ROOT_DIR, 'pkg', 'pro_bg.wasm'));
         return sendJson(res, 200, {
           system: 'unified-ereader-v1',
           origin: `http://127.0.0.1:${PORT}`,
@@ -1785,6 +1786,11 @@ export function createGatewayServer(options = {}) {
               upstream: OPEN_KFX_URL,
               books: kfxBooks,
               role: 'Zero-Chromium protected <defs>/<use> SVG (<text>=0)',
+            },
+            blitzWasm: {
+              online: blitzWasmExists,
+              engine: 'blitz 0.3 + stylo 0.25 + taffy 0.16 + parley 0.14',
+              role: 'Client-side WASM engine + OverlayHost (geometry/links/forms/reflow)',
             },
             parleyReflow: {
               online: kfxOnline,

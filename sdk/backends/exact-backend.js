@@ -607,7 +607,7 @@ export class ExactEpubReader {
     this.paginated = options.paginated !== undefined ? Boolean(options.paginated) : true;
     this.theme = options.theme || 'light';
     this.enablePdfPreview = options.enablePdfPreview !== undefined ? Boolean(options.enablePdfPreview) : true;
-    this.viewMode = ['tiles', 'pdf', 'kfx-svg', 'reflow'].includes(options.viewMode) ? options.viewMode : 'pdf';
+    this.viewMode = ['tiles', 'pdf', 'kfx-svg', 'blitz', 'reflow'].includes(options.viewMode) ? options.viewMode : 'pdf';
     this.blendFallback = options.blendFallback || (this._detectSafariBlendFallback() ? 'alpha' : 'blend');
     this._pdfDocs = new Map();
     this.kfxManifests = new Map();
@@ -766,6 +766,7 @@ export class ExactEpubReader {
     for (const [val, lbl] of [
       ['pdf', 'Exact PDF'],
       ['kfx-svg', 'KFX SVG'],
+      ['blitz', 'Blitz WASM'],
       ['reflow', 'Reflow'],
       ['dom', 'Plan D'],
     ]) {
@@ -1022,7 +1023,11 @@ export class ExactEpubReader {
     this.announcer.className = 'exact-sr-only';
     this.announcer.setAttribute('aria-live', 'polite');
 
-    this.viewport.append(this.sizer, this.scrollStrip, this.reflowOverlay);
+    this.blitzContainer = document.createElement('div');
+    this.blitzContainer.className = 'exact-blitz-overlay';
+    this.blitzContainer.style.display = 'none';
+    this.blitzView = null;
+    this.viewport.append(this.sizer, this.scrollStrip, this.reflowOverlay, this.blitzContainer);
     this.body.append(this.thumbsEl, this.viewport, this.drawerEl, this.popoverEl);
     this.shell.append(this.topbar, this.moreMenuEl, this.searchBar, this.body, this.toastEl, this.announcer);
     this.container.appendChild(this.shell);
@@ -4511,16 +4516,17 @@ export class ExactEpubReader {
       window.location.assign(url.toString());
       return;
     }
-    const next = ['pdf', 'tiles', 'kfx-svg', 'reflow'].includes(mode) ? mode : 'pdf';
+    const next = ['pdf', 'tiles', 'kfx-svg', 'blitz', 'reflow'].includes(mode) ? mode : 'pdf';
     this.viewMode = next;
-    if (this.engineSelect && ['pdf', 'kfx-svg', 'reflow'].includes(next)) {
+    if (this.engineSelect && ['pdf', 'kfx-svg', 'blitz', 'reflow'].includes(next)) {
       this.engineSelect.value = next;
     }
     if (this.pdfBtn) this.pdfBtn.classList.toggle('active', next === 'pdf');
     this.moreMenuEl?.classList.add('hidden');
     if (next !== 'reflow') this.reflowOverlay?.classList.remove('open');
+    if (next !== 'blitz' && this.blitzContainer) this.blitzContainer.style.display = 'none';
     if (next !== 'kfx-svg' && this.kfxSvgLayer) this.kfxSvgLayer.style.display = 'none';
-    if (next === 'kfx-svg' || next === 'reflow') {
+    if (next === 'kfx-svg' || next === 'reflow' || next === 'blitz') {
       if (!this.paginated) {
         this.paginated = true;
         this._exitScrollMode();
@@ -4528,6 +4534,25 @@ export class ExactEpubReader {
     }
     await this.render();
     this._emitChange();
+  }
+
+  async _renderBlitzMode(turn) {
+    this.sizer.style.display = 'none';
+    this.scrollStrip.style.display = 'none';
+    this.reflowOverlay?.classList.remove('open');
+    if (this.kfxSvgLayer) this.kfxSvgLayer.style.display = 'none';
+    this.blitzContainer.style.display = 'block';
+    if (!this.blitzView) {
+      const { BlitzOverlayView } = await import('./blitz-adapter.js');
+      if (turn !== this.renderTurn || this._destroyed) return;
+      this.blitzView = new BlitzOverlayView(this.blitzContainer, {
+        theme: this.theme,
+        onBack: () => this.setEngineMode('pdf'),
+      });
+      await this.blitzView.mount();
+    } else {
+      this.blitzView.renderCurrentPage();
+    }
   }
 
   async _showSystemStatus() {
@@ -4551,6 +4576,7 @@ export class ExactEpubReader {
     const entries = st?.engines ? [
       ['Mode 2 PDF', st.engines.mode2Pdf, `${st.engines.mode2Pdf?.books ?? 0} books`],
       ['Open-KFX SVG', st.engines.openKfxSvg, `${st.engines.openKfxSvg?.books?.length ?? 0} books`],
+      ['Blitz WASM', st.engines.blitzWasm, st.engines.blitzWasm?.engine || ''],
       ['Parley Reflow', st.engines.parleyReflow, st.engines.parleyReflow?.engine || ''],
       ['Plan D A11y', st.engines.planDDom, 'EU EAA'],
       ['epub-core WASM', st.engines.epubCoreWasm, 'Shared core'],
@@ -4607,6 +4633,11 @@ export class ExactEpubReader {
       pageMeta.formsUrl ? this._fetchFormData(pageMeta.index) : Promise.resolve(null),
     ]);
     let visualPromise = Promise.resolve();
+    if (this.viewMode === 'blitz') {
+      await this._renderBlitzMode(turn);
+      return;
+    }
+    if (this.blitzContainer) this.blitzContainer.style.display = 'none';
     if (this.viewMode === 'kfx-svg') {
       visualPromise = this._renderKfxSvgPage(pageMeta, turn).then((ok) => {
         if (!ok && turn === this.renderTurn && !this._destroyed) {
