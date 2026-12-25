@@ -138,27 +138,61 @@ async function captureBookOnEngine(browser, spec, baseUrl, bookId) {
   const page = await context.newPage();
   page.setDefaultTimeout(30000);
   const errors = [];
+  const consoleErrors = [];
+  const failedReqs = [];
   page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()); });
+  page.on('response', (res) => { if (res.status() >= 400) failedReqs.push(`${res.status()} ${new URL(res.url()).pathname}`); });
 
   try {
     await page.goto(`${baseUrl}/host.html?backend=exact&book=${encodeURIComponent(bookId)}&view=pdf`, {
       waitUntil: 'domcontentloaded',
     });
-    await page.waitForFunction(() => {
-      const c = document.querySelector('.exact-pdf-canvas');
-      if (c && getComputedStyle(c).display !== 'none' && c.width > 0 && c.height > 0) {
-        try {
-          const ctx = c.getContext('2d');
-          const d = ctx.getImageData(0, 0, c.width, c.height).data;
-          let dark = 0;
-          for (let i = 0; i < d.length; i += 16) {
-            if (d[i] < 160 && d[i + 1] < 160 && d[i + 2] < 160) dark++;
-          }
-          if (dark > 100) return true;
-        } catch {}
-      }
-      return false;
-    }, { timeout: 30000 });
+    try {
+      await page.waitForFunction(() => {
+        const c = document.querySelector('.exact-pdf-canvas');
+        if (c && getComputedStyle(c).display !== 'none' && c.width > 0 && c.height > 0) {
+          try {
+            const ctx = c.getContext('2d');
+            const d = ctx.getImageData(0, 0, c.width, c.height).data;
+            let dark = 0;
+            for (let i = 0; i < d.length; i += 16) {
+              if (d[i] < 160 && d[i + 1] < 160 && d[i + 2] < 160) dark++;
+            }
+            if (dark > 100) return true;
+          } catch {}
+        }
+        return false;
+      }, { timeout: 30000 });
+    } catch (waitErr) {
+      const diag = await page.evaluate(() => {
+        const c = document.querySelector('.exact-pdf-canvas');
+        const status = document.getElementById('status-info')?.textContent?.trim() || '';
+        const errEl = document.querySelector('.exact-error, #error-msg')?.textContent?.trim() || '';
+        let dark = -1;
+        if (c && c.width > 0 && c.height > 0) {
+          try {
+            const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+            dark = 0;
+            for (let i = 0; i < d.length; i += 16) {
+              if (d[i] < 160 && d[i + 1] < 160 && d[i + 2] < 160) dark++;
+            }
+          } catch (e) { dark = -2; }
+        }
+        return {
+          hasCanvas: Boolean(c),
+          display: c ? getComputedStyle(c).display : 'none',
+          w: c?.width || 0,
+          h: c?.height || 0,
+          dark,
+          status,
+          errEl,
+        };
+      }).catch(() => ({}));
+      throw new Error(
+        `[${spec.name}/${bookId}] PDF canvas timeout: ${JSON.stringify(diag)} pageErrors=${JSON.stringify(errors)} consoleErrors=${JSON.stringify(consoleErrors.slice(0, 3))} failedReqs=${JSON.stringify(failedReqs.slice(0, 5))}`,
+      );
+    }
     await page.waitForTimeout(700);
     await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 
@@ -407,7 +441,7 @@ async function main() {
 main().catch((err) => {
   console.error('\n[VISUAL PARITY FAILED]', err);
   if (process.env.GITHUB_ACTIONS === 'true') {
-    const line = String(err?.message || err).replace(/\r?\n/g, ' | ').slice(0, 400);
+    const line = String(err?.message || err).replace(/\r?\n/g, ' | ').slice(0, 800);
     console.log(`::error::VISUAL_PARITY_FAILED: ${line}`);
   }
   process.exit(1);
