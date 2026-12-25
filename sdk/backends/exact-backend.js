@@ -778,6 +778,11 @@ export class ExactEpubReader {
     });
     this.topbar.appendChild(this.engineSelect);
 
+    this.fontScale = 1.0;
+    this.fontMinusBtn = mkBtn('A−', 'Decrease font size (renders current book live into Blitz WASM)', () => this.adjustFontSize(-0.15));
+    this.fontPlusBtn = mkBtn('A+', 'Increase font size (renders current book live into Blitz WASM)', () => this.adjustFontSize(0.15));
+    this.topbar.append(this.fontMinusBtn, this.fontPlusBtn);
+
     this.pageJumpInput = document.createElement('input');
     this.pageJumpInput.type = 'number';
     this.pageJumpInput.min = '1';
@@ -4531,6 +4536,7 @@ export class ExactEpubReader {
     this.moreMenuEl?.classList.add('hidden');
     if (next !== 'reflow') this.reflowOverlay?.classList.remove('open');
     if (next !== 'blitz' && this.blitzContainer) this.blitzContainer.style.display = 'none';
+    if (next === 'pdf') this.fontScale = 1.0;
     if (next !== 'kfx-svg' && this.kfxSvgLayer) this.kfxSvgLayer.style.display = 'none';
     if (next === 'blitz' && !this.paginated) {
       this.paginated = true;
@@ -4540,12 +4546,54 @@ export class ExactEpubReader {
     this._emitChange();
   }
 
-  async _renderBlitzMode(turn) {
+  async adjustFontSize(delta) {
+    const next = clamp(+(this.fontScale + delta).toFixed(2), 0.7, 2.2);
+    this.fontScale = next;
+    // Already in Blitz WASM -> instant live Stylo+Taffy+Parley reflow!
+    if (this.viewMode === 'blitz' && this.blitzView?.engine) {
+      this.blitzView.setFontScale(next);
+      this._emitChange();
+      return;
+    }
+    // Currently in Mode 2 (Exact) -> fetch current book's chapter HTML and render straight into Blitz WASM!
+    let anchorQuote = '';
+    const td = this.textCache.get(this.currentPage);
+    if (td?.words?.length) {
+      anchorQuote = td.words.slice(0, 6).map((w) => w.t).join(' ');
+    }
+    let bookHtml = '';
+    let sourceLabel = '';
+    if (this.bookId) {
+      try {
+        const r = await fetch(`/api/books/${encodeURIComponent(this.bookId)}/chapter-html?page=${this.currentPage}`);
+        if (r.ok) {
+          const j = await r.json();
+          if (j?.html) {
+            bookHtml = j.html;
+            sourceLabel = j.source === 'staged-html' ? 'Original HTML' : `${j.title || this.bookId}`;
+          }
+        }
+      } catch {
+        // fallback cleanly
+      }
+    }
+    this.viewMode = 'blitz';
+    if (this.engineSelect) this.engineSelect.value = 'blitz';
+    if (!this.paginated) {
+      this.paginated = true;
+      this._exitScrollMode();
+    }
+    await this._renderBlitzMode(++this.renderTurn, bookHtml ? { html: bookHtml, fontScale: next, anchorQuote, label: sourceLabel } : { fontScale: next });
+    this._emitChange();
+  }
+
+  async _renderBlitzMode(turn, opts = null) {
     this.sizer.style.display = 'none';
     this.scrollStrip.style.display = 'none';
     this.reflowOverlay?.classList.remove('open');
     if (this.kfxSvgLayer) this.kfxSvgLayer.style.display = 'none';
     this.blitzContainer.style.display = 'block';
+    const wantHtml = opts?.html || '';
     if (!this.blitzView) {
       const { BlitzOverlayView } = await import('./blitz-adapter.js');
       if (turn !== this.renderTurn || this._destroyed) return;
@@ -4553,7 +4601,23 @@ export class ExactEpubReader {
         theme: this.theme,
         onBack: () => this.setEngineMode('pdf'),
       });
-      await this.blitzView.mount();
+      await this.blitzView.mount(wantHtml || undefined);
+      if (opts?.fontScale && Math.abs(opts.fontScale - 1.0) > 0.01) {
+        this.blitzView.fontScale = opts.fontScale;
+        this.blitzView.applyTypography(false);
+      }
+      if (opts?.anchorQuote) {
+        const tp = this.blitzView.engine.find_anchor_page(opts.anchorQuote);
+        if (tp >= 0) this.blitzView.goPage(tp);
+      }
+      if (opts?.label) this.blitzView._setStatus(`${this.blitzView._statusEl.textContent} • ${opts.label}`);
+    } else if (wantHtml) {
+      this.blitzView.loadHtml(wantHtml, {
+        fontScale: opts.fontScale ?? this.fontScale,
+        anchorQuote: opts.anchorQuote || '',
+        theme: this.theme,
+        label: opts.label || '',
+      });
     } else {
       this.blitzView.renderCurrentPage();
     }

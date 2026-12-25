@@ -76,20 +76,19 @@ async function run() {
   const searchHits = await page.locator('.oh-search-rect').count();
   assert(searchHits >= 1, 'Expected search highlight rect for "Stylo"');
 
-  // 4. Test Live Reflow (A+) + SourceAnchor recovery!
+  // 4. Test Live Reflow (A+) using the EXISTING main header A+ button + SourceAnchor recovery!
   const beforeFont = await page.evaluate(() => {
-    const btn = Array.from(document.querySelectorAll('.exact-blitz-overlay button')).find((b) => b.textContent === 'A+');
-    const txt = document.querySelector('.exact-blitz-overlay')?.textContent || '';
-    return { hasBtn: Boolean(btn), match: txt.match(/(\d+)\/(\d+)/)?.[0] || '' };
+    const btn = Array.from(document.querySelectorAll('.exact-topbar button')).find((b) => b.textContent === 'A+');
+    return { hasBtn: Boolean(btn) };
   });
   assert.equal(beforeFont.hasBtn, true);
-  await page.locator('.exact-blitz-overlay button', { hasText: 'A+' }).click();
+  await page.locator('.exact-topbar button', { hasText: /^A\+$/ }).click();
   await page.waitForTimeout(200);
-  await page.locator('.exact-blitz-overlay button', { hasText: 'A+' }).click();
+  await page.locator('.exact-topbar button', { hasText: /^A\+$/ }).click();
   await page.waitForTimeout(300);
   const afterReflow = await page.evaluate(() => {
-    const divs = Array.from(document.querySelectorAll('.exact-blitz-overlay div')).map((d) => d.textContent || '');
-    return divs.find((t) => t.includes('Anchor recovered')) || '';
+    const bar = document.querySelector('.blitz-subbar');
+    return bar ? (bar.textContent || '') : '';
   });
   assert(afterReflow.includes('Anchor recovered'), 'Expected SourceAnchor recovery after A+ reflow');
 

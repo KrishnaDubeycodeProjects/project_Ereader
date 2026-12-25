@@ -90,8 +90,8 @@ export class BlitzOverlayView {
     const shell = document.createElement('div');
     shell.style.cssText = 'display:flex;flex-direction:column;gap:10px;align-items:center;padding:8px 12px 24px;';
 
-    // Minimal inline status/reflow strip ONLY — Select/HL/Pen/Shapes/Search/Theme/Prev/Next
-    // are driven directly by the existing main reader header (zero duplicate toolbar!).
+    // Minimal inline status/file strip ONLY — A−/A+/Select/HL/Pen/Shapes/Search/Theme/Prev/Next
+    // ALL live in the single existing main reader header!
     const bar = document.createElement('div');
     bar.className = 'blitz-subbar';
     bar.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:4px 10px;border-radius:6px;background:rgba(15,23,42,0.06);color:#334155;font:500 11.5px/1.2 system-ui,sans-serif;max-width:760px;';
@@ -106,10 +106,8 @@ export class BlitzOverlayView {
       return b;
     };
 
-    const aMinus = mkBtn('A−', () => this.setFontScale(Math.max(0.75, +(this.fontScale - 0.15).toFixed(2))), 'Shrink font & live reflow');
     this._fontEl = document.createElement('span');
-    this._fontEl.textContent = '100%';
-    const aPlus = mkBtn('A+', () => this.setFontScale(Math.min(1.85, +(this.fontScale + 0.15).toFixed(2))), 'Grow font & live reflow');
+    this._fontEl.textContent = `${Math.round(this.fontScale * 100)}%`;
     this._pageEl = document.createElement('span');
     this._pageEl.textContent = 'p.1/1';
     this._statusEl = document.createElement('span');
@@ -124,14 +122,11 @@ export class BlitzOverlayView {
       const f = loadInput.files?.[0];
       if (!f) return;
       const text = await f.text();
-      this.engine.load_document(injectFormMaskCss(text), null, /\.xhtml$/i.test(f.name));
-      this.engine.skip_pending_assets();
-      this.renderCurrentPage();
-      this._setStatus(`Loaded ${f.name} locally (0 server)`);
+      this.loadHtml(text, { label: f.name });
     });
     const openBtn = mkBtn('Open HTML', () => loadInput.click(), 'Load a local HTML/XHTML file directly into Blitz WASM');
 
-    bar.append(aMinus, this._fontEl, aPlus, this._pageEl, openBtn, loadInput, this._statusEl);
+    bar.append(this._fontEl, this._pageEl, openBtn, loadInput, this._statusEl);
 
     const stage = document.createElement('div');
     shell.append(bar, stage);
@@ -210,6 +205,23 @@ export class BlitzOverlayView {
     const clamped = Math.max(0, Math.min(this.engine.page_count() - 1, idx));
     this.engine.go_to_page(clamped);
     this.renderCurrentPage();
+  }
+
+  loadHtml(html, opts = {}) {
+    if (!this.engine) return;
+    if (typeof opts.fontScale === 'number') this.fontScale = opts.fontScale;
+    if (opts.theme) this.theme = opts.theme;
+    this.engine.load_document(injectFormMaskCss(html), 'https://epub.local/chapter.xhtml', false);
+    this.engine.skip_pending_assets();
+    this.engine.set_typography_prefs(this.fontScale, 1.5, 28, this.theme);
+    if (opts.anchorQuote) {
+      const targetPage = this.engine.find_anchor_page(opts.anchorQuote);
+      if (targetPage >= 0) this.engine.go_to_page(targetPage);
+    } else {
+      this.engine.go_to_page(0);
+    }
+    this.renderCurrentPage();
+    if (opts.label) this._setStatus(`${this._statusEl.textContent} • ${opts.label}`);
   }
 
   setFontScale(scale) {

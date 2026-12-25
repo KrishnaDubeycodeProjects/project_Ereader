@@ -1358,6 +1358,120 @@ export function createGatewayServer(options = {}) {
         return sendJson(res, 200, { allowed: true, used: nextUsed, limit, remaining: limit - nextUsed });
       }
 
+      // 6b. Unified chapter-html endpoint for instant Mode 2 -> Blitz WASM live font reflow (same origin, zero reload!)
+      const chHtmlMatch = /^\/api\/books\/([a-zA-Z0-9._-]+)\/chapter-html$/.exec(pathname);
+      if (chHtmlMatch && method === 'GET') {
+        const bookId = chHtmlMatch[1];
+        if (!isSafeBookId(bookId)) return sendTextError(res, 404, 'not_found');
+        const manifest = readManifest(bookId);
+        if (!manifest) return sendTextError(res, 404, 'book_not_found');
+        const pageIndex = Math.max(0, Math.min(Math.max(0, (manifest.pages || []).length - 1), Number(parsedUrl.searchParams.get('page') || 0) || 0));
+        const bookDir = path.resolve(artifactsDir, bookId);
+        if (!isInsideDir(artifactsDir, bookDir)) return sendTextError(res, 404, 'not_found');
+
+        // Priority 1: Original staged HTML/XHTML (when kept on disk)
+        const smPath = path.join(bookDir, 'staged-manifest.json');
+        const stagedRoot = path.join(bookDir, 'staged');
+        if (fs.existsSync(smPath) && fs.existsSync(stagedRoot)) {
+          try {
+            const sm = JSON.parse(fs.readFileSync(smPath, 'utf8'));
+            const pageMeta = manifest.pages?.[pageIndex];
+            const chapters = sm.chapters || [];
+            const ch = chapters.find((c) => pageMeta?.spineHref && (c.sourceHref === pageMeta.spineHref || path.basename(c.sourceHref || '') === path.basename(pageMeta.spineHref)))
+              || chapters[0];
+            if (ch) {
+              const sf = normalizePosixRel(String(ch.stagedFile || ch.staged_file || '').replace(/^staged\//, ''));
+              const full = sf && !containsPrivateSegment(sf) ? path.resolve(stagedRoot, sf) : null;
+              if (full && isInsideDir(stagedRoot, full) && fs.existsSync(full)) {
+                const rawHtml = fs.readFileSync(full, 'utf8')
+                  .replace(/<script\b[\s\S]*?<\/script>/gi, '')
+                  .replace(/<script\b[^>]*\/?>/gi, '')
+                  .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+                return sendJson(res, 200, {
+                  bookId,
+                  title: manifest.title || bookId,
+                  dir: ch.dir || manifest.dir || 'ltr',
+                  language: manifest.language || '',
+                  pageIndex,
+                  source: 'staged-html',
+                  html: rawHtml,
+                });
+              }
+            }
+          } catch {
+            // fall through to universal text.json reconstruction
+          }
+        }
+
+        // Priority 2: Universal semantic HTML reconstructed from book's text.json v2 pages
+        // (works for ALL books in Mode 2, even after temporary staged files are removed)
+        const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        const pages = manifest.pages || [];
+        const start = Math.max(0, pageIndex);
+        const end = Math.min(pages.length, start + 6);
+        const blocks = [];
+        let dir = manifest.dir || 'ltr';
+        for (let i = start; i < end; i++) {
+          const pm = pages[i];
+          if (!pm?.text) continue;
+          const tp = path.resolve(bookDir, normalizePosixRel(pm.text) || '');
+          if (!isInsideDir(bookDir, tp) || !fs.existsSync(tp)) continue;
+          try {
+            const td = JSON.parse(fs.readFileSync(tp, 'utf8'));
+            if (td.dir) dir = td.dir;
+            const words = td.words || [];
+            if (!words.length) continue;
+            // Group words into paragraphs using visual line gaps from text.json
+            const lineObjs = [];
+            if (Array.isArray(td.lines) && td.lines.length) {
+              for (const ln of td.lines) {
+                const [s0, s1] = ln.words || [0, 0];
+                const slice = words.slice(s0, s1);
+                if (!slice.length) continue;
+                const txt = slice.map((w, wi) => `${w.t || ''}${(wi < slice.length - 1 && w.sp === 1) ? ' ' : ''}`).join('').trim();
+                const avgH = slice.reduce((acc, w) => acc + (w.r?.[3] || 14), 0) / slice.length;
+                if (txt) lineObjs.push({ txt, y: slice[0].r?.[1] || 0, h: avgH });
+              }
+            } else {
+              const txt = words.map((w, wi) => `${w.t || ''}${(wi < words.length - 1 && w.sp === 1) ? ' ' : ''}`).join('').trim();
+              if (txt) lineObjs.push({ txt, y: 0, h: 14 });
+            }
+            blocks.push(`<h2>Page ${i + 1}</h2>`);
+            let curPara = [];
+            let prevBottom = null;
+            for (const lo of lineObjs) {
+              const gap = prevBottom !== null ? lo.y - prevBottom : 0;
+              if (curPara.length && (gap > lo.h * 0.95 || lo.h > 21)) {
+                blocks.push(`<p>${esc(curPara.join(' '))}</p>`);
+                curPara = [];
+              }
+              if (lo.h > 21) {
+                blocks.push(`<h3>${esc(lo.txt)}</h3>`);
+                prevBottom = lo.y + lo.h;
+              } else {
+                curPara.push(lo.txt);
+                prevBottom = lo.y + lo.h;
+              }
+            }
+            if (curPara.length) blocks.push(`<p>${esc(curPara.join(' '))}</p>`);
+          } catch {
+            // skip malformed page text
+          }
+        }
+        const safeTitle = esc(manifest.title || bookId);
+        const bodyHtml = blocks.length ? blocks.join('\n') : `<p>No extractable text found for ${safeTitle}.</p>`;
+        const html = `<!DOCTYPE html><html dir="${esc(dir)}" lang="${esc(manifest.language || 'en')}"><head><meta charset="utf-8"/><title>${safeTitle}</title></head><body><h1>${safeTitle}</h1>${bodyHtml}</body></html>`;
+        return sendJson(res, 200, {
+          bookId,
+          title: manifest.title || bookId,
+          dir,
+          language: manifest.language || '',
+          pageIndex,
+          source: 'text-json',
+          html,
+        });
+      }
+
       // 6. Staged source route for Plan D mode switching (strictly inside artifacts/<id>/staged/)
       const sourceMatch = /^\/api\/books\/([a-zA-Z0-9._-]+)\/source\/(.+)$/.exec(pathname);
       if (sourceMatch && method === 'GET') {
