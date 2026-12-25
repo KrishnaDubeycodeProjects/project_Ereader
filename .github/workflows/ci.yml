@@ -55,7 +55,9 @@ jobs:
             fonts-noto-color-emoji
 
       - name: Install Playwright browsers
-        run: npx playwright install --with-deps chromium firefox webkit
+        run: |
+          npx playwright install --with-deps chromium firefox webkit
+          npm --prefix mode2-poc exec -- playwright install chromium
 
       - name: JavaScript syntax checks
         run: |
