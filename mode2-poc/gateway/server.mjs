@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 import initDomWasm, {
   EpubDomCore,
   mode2_grade_responses as wasmGradeResponses,
@@ -254,6 +255,42 @@ function getZipEntryBytesSafe(core, href) {
   throw new Error(`entry_not_found:${href}`);
 }
 
+const IDPF_FONT_ALG = 'http://www.idpf.org/2008/embedding';
+const ADOBE_FONT_ALG = 'http://ns.adobe.com/pdf/enc#RC';
+const COMPRESSIBLE_RE = /\b(json|javascript|css|html|xml|svg|markdown|wasm)\b/i;
+
+function canGzip(req, contentType, size) {
+  return size >= 512
+    && COMPRESSIBLE_RE.test(String(contentType || ''))
+    && /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''));
+}
+
+function extractUniqueId(opfXml) {
+  const m = /unique-identifier\s*=\s*["']([^"']+)["']/i.exec(opfXml);
+  if (m) {
+    const idName = m[1].trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const dm = new RegExp(`<[^>]*identifier[^>]*\\bid\\s*=\\s*["']${idName}["'][^>]*>([^<]+)<`, 'i').exec(opfXml);
+    if (dm) return dm[1].trim();
+  }
+  return /<[^>]*identifier[^>]*>([^<]+)</i.exec(opfXml)?.[1]?.trim() || '';
+}
+
+function deobfuscateIdpf(bytes, uniqueId) {
+  const digest = crypto.createHash('sha1').update(uniqueId.replace(/[ \t\r\n]+/g, ''), 'utf8').digest();
+  const out = Buffer.from(bytes);
+  for (let i = 0; i < Math.min(out.length, 1040); i++) out[i] ^= digest[i % 20];
+  return out;
+}
+
+function deobfuscateAdobe(bytes, uuidStr) {
+  const hex = uuidStr.replace(/^urn:uuid:/i, '').replace(/[-\s]+/g, '');
+  if (hex.length !== 32) return Buffer.from(bytes);
+  const key = Buffer.from(hex, 'hex');
+  const out = Buffer.from(bytes);
+  for (let i = 0; i < Math.min(out.length, 1024); i++) out[i] ^= key[i % 16];
+  return out;
+}
+
 function stageUploadedEpub(zipBytes, outDir, maxChapters = 8) {
   if (!gatewayWasmReady) {
     throw new Error('epub_core_wasm_unavailable');
@@ -265,17 +302,22 @@ function stageUploadedEpub(zipBytes, outDir, maxChapters = 8) {
   try {
     const meta = core.open_epub(new Uint8Array(zipBytes));
     const opfXml = new TextDecoder().decode(core.get_entry_bytes(meta.opfPath));
+    const uniqueId = extractUniqueId(opfXml) || meta.title || '';
     const opfIsFxl = /pre-paginated/i.test(opfXml);
     const warnings = [...(meta.warnings || [])];
+    let obfuscatedFontsDecoded = 0;
 
-    // Check encryption.xml and reject DRM-encrypted non-font resources safely
+    // Check encryption.xml: de-obfuscate IDPF/Adobe fonts, skip DRM-encrypted non-font resources safely
     const encMap = new Map();
     try {
       const encXml = new TextDecoder().decode(core.get_entry_bytes('META-INF/encryption.xml'));
       for (const blk of encXml.match(/<[^>]*EncryptedData[\s\S]*?<\/[^>]*EncryptedData>/gi) || []) {
         const alg = /Algorithm\s*=\s*["']([^"']+)["']/i.exec(blk)?.[1] || '';
         const uri = /URI\s*=\s*["']([^"']+)["']/i.exec(blk)?.[1]?.replace(/^\/+/, '') || '';
-        if (alg && uri) encMap.set(uri, alg);
+        if (alg && uri) {
+          encMap.set(uri, alg);
+          encMap.set(safeDecodeHref(uri), alg);
+        }
       }
     } catch {
       // no encryption.xml
@@ -285,15 +327,22 @@ function stageUploadedEpub(zipBytes, outDir, maxChapters = 8) {
       const mt = (item.mediaType || '').toLowerCase();
       if (mt.includes('xhtml') || mt.includes('html')) continue;
       const decodedHref = safeDecodeHref(item.href);
-      if (encMap.has(item.href) || encMap.has(decodedHref)) {
-        warnings.push(`Skipped encrypted resource: ${item.href}`);
-        continue;
-      }
+      const alg = encMap.get(item.href) || encMap.get(decodedHref) || '';
       const normHref = normalizePosixRel(decodedHref);
       if (!normHref) continue;
       let raw;
       try { raw = getZipEntryBytesSafe(core, item.href); } catch { continue; }
       let outBytes = Buffer.from(raw);
+      if (alg === IDPF_FONT_ALG) {
+        outBytes = deobfuscateIdpf(outBytes, uniqueId);
+        obfuscatedFontsDecoded++;
+      } else if (alg === ADOBE_FONT_ALG) {
+        outBytes = deobfuscateAdobe(outBytes, uniqueId);
+        obfuscatedFontsDecoded++;
+      } else if (alg) {
+        warnings.push(`Skipped encrypted resource: ${item.href}`);
+        continue;
+      }
       if (mt.includes('css') || normHref.toLowerCase().endsWith('.css')) {
         outBytes = Buffer.from(core.sanitize_css(outBytes.toString('utf8')), 'utf8');
       }
@@ -413,7 +462,7 @@ function stageUploadedEpub(zipBytes, outDir, maxChapters = 8) {
       dir: meta.dir || 'ltr',
       isEpub: true,
       chapters,
-      obfuscatedFontsDecoded: 0,
+      obfuscatedFontsDecoded,
       warnings,
     };
     fs.writeFileSync(path.join(outDir, 'staged-manifest.json'), JSON.stringify(stagedManifest, null, 2));
@@ -513,6 +562,18 @@ function serveRangedFile(req, res, filePath, contentType, extraHeaders = {}) {
         return;
       }
     }
+  }
+  if (canGzip(req, contentType, stat.size)) {
+    res.writeHead(200, {
+      'Content-Type': contentType,
+      'Content-Encoding': 'gzip',
+      'Vary': 'Accept-Encoding',
+      'Cache-Control': 'private, no-store',
+      'X-Content-Type-Options': 'nosniff',
+      ...extraHeaders,
+    });
+    fs.createReadStream(filePath).pipe(zlib.createGzip({ level: 6 })).pipe(res);
+    return;
   }
   res.writeHead(200, {
     'Content-Type': contentType,
@@ -1122,7 +1183,7 @@ export function createGatewayServer(options = {}) {
           let stderr = '';
           const child = spawn(
             process.execPath,
-            [workerPath, '--staged', outDir, '--out', outDir, '--maxChapters', String(maxChapters), '--maxPagesPerChapter', String(maxPagesPerChapter)],
+            [workerPath, '--staged', outDir, '--out', outDir, '--slim', '--maxChapters', String(maxChapters), '--maxPagesPerChapter', String(maxPagesPerChapter)],
             { cwd: ROOT_DIR, stdio: ['ignore', 'ignore', 'pipe'] },
           );
           child.stderr.on('data', (d) => { stderr += d.toString(); if (stderr.length > 2000) stderr = stderr.slice(-2000); });
@@ -1133,6 +1194,9 @@ export function createGatewayServer(options = {}) {
           try { fs.rmSync(outDir, { recursive: true, force: true }); } catch { /* ignore */ }
           return sendJson(res, 500, { error: 'render_failed', detail: renderRes.stderr.trim().slice(0, 500) });
         }
+        // Remove temporary staged HTML/assets now that canonical Vector PDFs & text.json are built
+        try { fs.rmSync(path.join(outDir, 'staged'), { recursive: true, force: true }); } catch { /* ignore */ }
+        try { fs.rmSync(path.join(outDir, 'staged-manifest.json'), { force: true }); } catch { /* ignore */ }
         const manifest = readManifest(bookId);
         return sendJson(res, 201, {
           bookId,
@@ -1856,15 +1920,6 @@ export function createGatewayServer(options = {}) {
               engine: 'blitz 0.3 + stylo 0.25 + taffy 0.16 + parley 0.14',
               role: 'Client-side WASM engine + OverlayHost (geometry/links/forms/reflow)',
             },
-            parleyReflow: {
-              online: kfxOnline,
-              engine: 'parley 0.14 + harfrust 0.16',
-              role: 'Deterministic live reflow (shape once, break cheaply)',
-            },
-            planDDom: {
-              online: true,
-              role: 'EU EAA (June 2025) accessible reflow fallback + shared epub-core',
-            },
             epubCoreWasm: {
               online: gatewayWasmReady,
               role: 'Shared Rust/WASM security, quota, grading & SM-2',
@@ -1926,6 +1981,7 @@ export function createGatewayServer(options = {}) {
               };
               if (proxyRes.headers['content-type']) outHeaders['Content-Type'] = proxyRes.headers['content-type'];
               if (proxyRes.headers['x-kfx-watermark']) outHeaders['X-Kfx-Watermark'] = proxyRes.headers['x-kfx-watermark'];
+              if (proxyRes.headers['x-content-watermark']) outHeaders['X-Content-Watermark'] = proxyRes.headers['x-content-watermark'];
               if (proxyRes.headers['set-cookie']) {
                 const rawCookies = Array.isArray(proxyRes.headers['set-cookie'])
                   ? proxyRes.headers['set-cookie']
@@ -2046,12 +2102,26 @@ export function createGatewayServer(options = {}) {
         return sendTextError(res, 404, 'not_found');
       }
       const ext = path.extname(realPath).toLowerCase();
-      res.writeHead(200, {
-        'Content-Type': MIME[ext] || 'application/octet-stream',
-        'Cache-Control': 'no-cache',
-        'X-Content-Type-Options': 'nosniff',
-      });
-      fs.createReadStream(realPath).pipe(res);
+      const ct = MIME[ext] || 'application/octet-stream';
+      const fStat = fs.statSync(realPath);
+      if (canGzip(req, ct, fStat.size)) {
+        res.writeHead(200, {
+          'Content-Type': ct,
+          'Content-Encoding': 'gzip',
+          'Vary': 'Accept-Encoding',
+          'Cache-Control': 'no-cache',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        fs.createReadStream(realPath).pipe(zlib.createGzip({ level: 6 })).pipe(res);
+      } else {
+        res.writeHead(200, {
+          'Content-Type': ct,
+          'Content-Length': fStat.size,
+          'Cache-Control': 'no-cache',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        fs.createReadStream(realPath).pipe(res);
+      }
     } catch (err) {
       if (err && (err.status === 413 || err.code === 'payload_too_large')) {
         return sendTextError(res, 413, 'payload_too_large');

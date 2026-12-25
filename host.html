@@ -606,9 +606,9 @@
 
     const urlParams = new URLSearchParams(window.location.search);
     const backendParam = (urlParams.get('backend') || '').toLowerCase();
-    // Default cleanly to Original Pages (Mode 2); Flowing Text (Plan D) is one click away.
-    // Legacy ?backend=blitz still works only if explicitly requested via URL.
-    let backend = backendParam === 'dom' ? 'dom' : (backendParam === 'blitz' ? 'blitz' : 'exact');
+    // Plan D removed from UI after benchmark: Mode 2 -> Plan D took 1,491 ms (14.9x over 100 ms target) with full reload flash.
+    // Keep only Mode 2 ('exact', default) and Blitz WASM ('blitz').
+    let backend = backendParam === 'blitz' ? 'blitz' : 'exact';
     const stageEl = document.querySelector('section.stage');
 
     function getDomLayoutSize() {

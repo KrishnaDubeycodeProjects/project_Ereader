@@ -762,13 +762,10 @@ export class ExactEpubReader {
     this.engineSelect = document.createElement('select');
     this.engineSelect.className = 'exact-engine-select';
     this.engineSelect.setAttribute('aria-label', 'Rendering engine mode');
-    this.engineSelect.title = 'Switch rendering layer for this book (Exact PDF, Open-KFX Protected SVG, Parley Reflow, or Plan D A11y)';
+    this.engineSelect.title = 'Switch between Mode 2 (Exact Pre-Paginated) and Blitz WASM';
     for (const [val, lbl] of [
-      ['pdf', 'Exact PDF'],
-      ['kfx-svg', 'KFX SVG'],
+      ['pdf', 'Mode 2 (Exact)'],
       ['blitz', 'Blitz WASM'],
-      ['reflow', 'Reflow'],
-      ['dom', 'Plan D'],
     ]) {
       const opt = document.createElement('option');
       opt.value = val;
@@ -4122,9 +4119,9 @@ export class ExactEpubReader {
     const pdfCacheKey = (pdfUrl || '').split('?')[0];
     let pdfDoc = this._pdfDocs.get(pdfCacheKey);
     if (!pdfDoc) {
-      const pdfjsLib = await import('../../mode2-poc/node_modules/pdfjs-dist/build/pdf.mjs');
+      const pdfjsLib = await import('../../mode2-poc/node_modules/pdfjs-dist/build/pdf.min.mjs');
       pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
-        '../../mode2-poc/node_modules/pdfjs-dist/build/pdf.worker.mjs',
+        '../../mode2-poc/node_modules/pdfjs-dist/build/pdf.worker.min.mjs',
         import.meta.url,
       ).href;
       pdfDoc = await pdfjsLib.getDocument({
@@ -4525,16 +4522,9 @@ export class ExactEpubReader {
   }
 
   async setEngineMode(mode) {
-    if (mode === 'dom') {
-      const url = new URL(window.location.href);
-      url.searchParams.set('backend', 'dom');
-      if (this.bookId) url.searchParams.set('book', this.bookId);
-      window.location.assign(url.toString());
-      return;
-    }
-    const next = ['pdf', 'tiles', 'kfx-svg', 'blitz', 'reflow'].includes(mode) ? mode : 'pdf';
+    const next = ['pdf', 'tiles', 'blitz'].includes(mode) ? mode : 'pdf';
     this.viewMode = next;
-    if (this.engineSelect && ['pdf', 'kfx-svg', 'blitz', 'reflow'].includes(next)) {
+    if (this.engineSelect && ['pdf', 'blitz'].includes(next)) {
       this.engineSelect.value = next;
     }
     if (this.pdfBtn) this.pdfBtn.classList.toggle('active', next === 'pdf');
@@ -4542,11 +4532,9 @@ export class ExactEpubReader {
     if (next !== 'reflow') this.reflowOverlay?.classList.remove('open');
     if (next !== 'blitz' && this.blitzContainer) this.blitzContainer.style.display = 'none';
     if (next !== 'kfx-svg' && this.kfxSvgLayer) this.kfxSvgLayer.style.display = 'none';
-    if (next === 'kfx-svg' || next === 'reflow' || next === 'blitz') {
-      if (!this.paginated) {
-        this.paginated = true;
-        this._exitScrollMode();
-      }
+    if (next === 'blitz' && !this.paginated) {
+      this.paginated = true;
+      this._exitScrollMode();
     }
     await this.render();
     this._emitChange();
@@ -4593,8 +4581,6 @@ export class ExactEpubReader {
       ['Mode 2 PDF', st.engines.mode2Pdf, `${st.engines.mode2Pdf?.books ?? 0} books`],
       ['Open-KFX SVG', st.engines.openKfxSvg, `${st.engines.openKfxSvg?.books?.length ?? 0} books`],
       ['Blitz WASM', st.engines.blitzWasm, st.engines.blitzWasm?.engine || ''],
-      ['Parley Reflow', st.engines.parleyReflow, st.engines.parleyReflow?.engine || ''],
-      ['Plan D A11y', st.engines.planDDom, 'EU EAA'],
       ['epub-core WASM', st.engines.epubCoreWasm, 'Shared core'],
     ] : [];
     for (const [name, info, meta] of entries) {
