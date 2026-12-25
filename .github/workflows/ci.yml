@@ -45,10 +45,12 @@ jobs:
           npm ci
           npm --prefix mode2-poc ci
 
-      - name: Install multilingual fonts for deterministic PDF rendering
+      - name: Install Linux build & multilingual font dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
+            libfontconfig1-dev \
+            pkg-config \
             fonts-noto-core \
             fonts-noto-color-emoji
 
@@ -108,7 +110,7 @@ jobs:
 
       - name: Rust unit tests & release build (open-kfx)
         run: |
-          cargo test --manifest-path open-kfx/Cargo.toml
+          cargo test --release --manifest-path open-kfx/Cargo.toml
           cargo build --release --manifest-path open-kfx/Cargo.toml
 
       - name: Seed deterministic Mode 2 CI fixtures
