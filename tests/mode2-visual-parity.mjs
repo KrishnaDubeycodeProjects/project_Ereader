@@ -371,9 +371,11 @@ async function main() {
             if (!geomOk || !diff.dimMatch || diff.diffPct > maxAllowedDiffPct || (diff.meanAbsDelta ?? 0) > maxMeanAbsDelta) {
               entry.pass = false;
               failed = true;
-              console.error(
-                `  [FAIL] ${bookId} ${ref.engine} vs ${r.engine}: geomOk=${geomOk} dimMatch=${diff.dimMatch} diffPct=${diff.diffPct}% (max=${maxAllowedDiffPct}%) meanDelta=${diff.meanAbsDelta} (max=${maxMeanAbsDelta}) maxDelta=${diff.maxDelta}`,
-              );
+              const msg = `[FAIL] ${bookId} ${ref.engine} vs ${r.engine}: geomOk=${geomOk} dimMatch=${diff.dimMatch} diffPct=${diff.diffPct}% (max=${maxAllowedDiffPct}%) meanDelta=${diff.meanAbsDelta} (max=${maxMeanAbsDelta}) maxDelta=${diff.maxDelta}`;
+              console.error(`  ${msg}`);
+              if (process.env.GITHUB_ACTIONS === 'true') {
+                console.log(`::error::${msg}`);
+              }
             }
           }
           row.engines[r.engine] = entry;
@@ -386,6 +388,14 @@ async function main() {
 
     console.log('\n=== SUMMARY (JSON) ===');
     console.log(JSON.stringify({ maxAllowedDiffPct, books: summaryRows }, null, 2));
+    if (process.env.GITHUB_ACTIONS === 'true') {
+      for (const row of summaryRows) {
+        const parts = Object.entries(row.engines).map(([eng, e]) =>
+          `${eng}:${e.page} d=${e.diffPctVsRef}% m=${e.meanAbsDeltaVsRef ?? 0} g=${e.geomOk ? 'ok' : 'FAIL'}`,
+        );
+        console.log(`::notice::${row.bookId} (${parts.join(' | ')})`);
+      }
+    }
     assert.equal(failed, false, 'One or more book/browser combinations exceeded real visual or geometry parity tolerance');
     console.log('\nALL REAL VISUAL, OVERLAY & SCROLL PARITY CHECKS PASSED!');
   } finally {
@@ -396,5 +406,9 @@ async function main() {
 
 main().catch((err) => {
   console.error('\n[VISUAL PARITY FAILED]', err);
+  if (process.env.GITHUB_ACTIONS === 'true') {
+    const line = String(err?.message || err).replace(/\r?\n/g, ' | ').slice(0, 400);
+    console.log(`::error::VISUAL_PARITY_FAILED: ${line}`);
+  }
   process.exit(1);
 });
